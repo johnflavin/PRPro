@@ -36,7 +36,7 @@ enum Headless {
                 if let level = value(after: "--level") { options.effort = level }
                 if let budget = value(after: "--budget").flatMap(Double.init) { options.budget = Limit(on: budget > 0, value: budget) }
                 if let focus = value(after: "--focus") { options.focus = focus }
-                try ReviewPlugin.install()
+                try ReviewPlugin.install(instructions: settings.skillInstructions)
                 let log: @Sendable (LogEntry) -> Void = { entry in
                     FileHandle.standardError.write(Data("[\(entry.kind.rawValue)] \(entry.text)\n".utf8))
                 }

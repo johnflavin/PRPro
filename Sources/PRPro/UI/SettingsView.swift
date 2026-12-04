@@ -9,6 +9,8 @@ struct SettingsView: View {
                 .tabItem { Label("GitHub", systemImage: "person.badge.key") }
             ReviewSettings()
                 .tabItem { Label("Reviews", systemImage: "checklist") }
+            SkillSettings()
+                .tabItem { Label("Review Skill", systemImage: "sparkles") }
             LocalSettings()
                 .tabItem { Label("Local Setup", systemImage: "desktopcomputer") }
         }
@@ -42,6 +44,53 @@ private struct GeneralSettings: View {
                 Text("What to review automatically, and what happens to finished reviews, is in Reviews.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// The `/prpro:review` skill Claude runs: PRPro's part, then the user's instructions.
+private struct SkillSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                TextEditor(text: $model.settings.skillInstructions)
+                    .font(.body)
+                    .frame(height: 160)
+                    .editorChrome()
+            } header: {
+                Text("Your instructions")
+            } footer: {
+                Text("Added to the end of the skill, after PRPro's part below. Reviews that start after you change them use the new skill.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                Text(ReviewPlugin.requiredSkill)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } header: {
+                HStack {
+                    Text("PRPro's part")
+                    Spacer()
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: ReviewPlugin.skillPath)])
+                    }
+                }
+            } footer: {
+                Text("PRPro needs this part to get Claude's draft. A review runs it as `/prpro:review <level> <number> [focus]`.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)

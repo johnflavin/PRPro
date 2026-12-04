@@ -273,6 +273,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var claudePath = ""
     var ghPath = ""
     var herdrPath = ""
+    /// Added to the end of the review skill.
+    var skillInstructions = ""
 
     /// Review settings for all repositories.
     var reviewDefaults = ReviewPolicy.builtIn

@@ -5,11 +5,13 @@ import Foundation
 enum ReviewPlugin {
     static let dir = Paths.appSupport + "/claude-plugin"
     static let mcpConfigPath = dir + "/mcp.json"
+    static let skillPath = dir + "/skills/review/SKILL.md"
     static let submitTool = "mcp__prpro__submit_review"
     /// Where the submit_review tool writes the draft. Set for each review.
     static let draftPathVariable = "PRPRO_DRAFT"
 
-    static let skill = """
+    /// The part of the skill PRPro needs. The user's instructions follow it.
+    static let requiredSkill = """
         ---
         description: Review a pull request with code-review and give PRPro the draft.
         argument-hint: <level> <pull request number> [focus]
@@ -31,8 +33,14 @@ enum ReviewPlugin {
         return "/prpro:review \(level) \(number)" + (focus.isEmpty ? "" : " " + focus)
     }
 
-    /// Writes the plugin and the MCP configuration that points at this copy of PRPro.
-    static func install() throws {
+    static func skill(instructions: String) -> String {
+        let instructions = instructions.trimmed
+        return requiredSkill + (instructions.isEmpty ? "" : "\n\n" + instructions) + "\n"
+    }
+
+    /// Writes the plugin, with the user's instructions in its skill, and the MCP configuration that points at this
+    /// copy of PRPro.
+    static func install(instructions: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(atPath: dir + "/.claude-plugin", withIntermediateDirectories: true)
         try fm.createDirectory(atPath: dir + "/skills/review", withIntermediateDirectories: true)
@@ -41,7 +49,7 @@ enum ReviewPlugin {
         let mcp: [String: Any] = ["mcpServers": ["prpro": ["command": executable, "args": ["--mcp-draft"]]]]
         try write(JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]),
                   to: dir + "/.claude-plugin/plugin.json")
-        try write(Data(skill.utf8), to: dir + "/skills/review/SKILL.md")
+        try write(Data(skill(instructions: instructions).utf8), to: skillPath)
         try write(JSONSerialization.data(withJSONObject: mcp, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
                   to: mcpConfigPath)
     }

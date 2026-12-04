@@ -130,11 +130,7 @@ final class AppModel {
         applyAppearance()
         DebugHooks.install(model: self)
         startPolling()
-        do {
-            try ReviewPlugin.install()
-        } catch {
-            NSLog("Couldn't write the review plugin: \(error)")
-        }
+        installPlugin()
         followReviews()
         if let selection { loadConversation(selection) }
     }
@@ -1127,6 +1123,15 @@ final class AppModel {
             autoQueue()
         }
         if settings.maxConcurrent != old.maxConcurrent { pump() }
+        if settings.skillInstructions != old.skillInstructions { installPlugin() }
+    }
+
+    private func installPlugin() {
+        do {
+            try ReviewPlugin.install(instructions: settings.skillInstructions)
+        } catch {
+            NSLog("Couldn't write the review plugin: \(error)")
+        }
     }
 
     private func scheduleSave() {
