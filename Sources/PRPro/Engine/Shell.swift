@@ -18,6 +18,39 @@ struct ShellError: LocalizedError {
     }
 }
 
+/// Waits for a process to exit, even when it exits before the wait starts. Process.waitUntilExit can miss that and
+/// wait forever.
+private final class ExitWait: @unchecked Sendable {
+    private let lock = NSLock()
+    private var exited = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    /// Call before the process runs.
+    init(_ process: Process) {
+        process.terminationHandler = { [self] _ in
+            lock.lock()
+            exited = true
+            let waiter = self.waiter
+            self.waiter = nil
+            lock.unlock()
+            waiter?.resume()
+        }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if exited {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                waiter = continuation
+                lock.unlock()
+            }
+        }
+    }
+}
+
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -36,6 +69,7 @@ enum Shell {
         process.standardError = stderr
         let stdin: Pipe? = input == nil ? nil : Pipe()
         if let stdin { process.standardInput = stdin } else { process.standardInput = FileHandle.nullDevice }
+        let exit = ExitWait(process)
         try process.run()
 
         return await withTaskCancellationHandler {
@@ -49,7 +83,7 @@ enum Shell {
             async let out = readAll(stdout.fileHandleForReading)
             async let err = readAll(stderr.fileHandleForReading)
             let (o, e) = await (out, err)
-            await waitForExit(process)
+            await exit.wait()
             return ShellResult(status: process.terminationStatus,
                                stdout: String(decoding: o, as: UTF8.self),
                                stderr: String(decoding: e, as: UTF8.self))
@@ -78,6 +112,7 @@ enum Shell {
         process.standardOutput = stdout
         process.standardError = stderr
         process.standardInput = FileHandle.nullDevice
+        let exit = ExitWait(process)
         try process.run()
 
         let timedOut = Flag()
@@ -98,7 +133,7 @@ enum Shell {
                 onLine(line)
             }
             let e = await err
-            await waitForExit(process)
+            await exit.wait()
             return ShellResult(status: process.terminationStatus, stdout: "",
                                stderr: String(decoding: e, as: UTF8.self), timedOut: timedOut.isSet)
         } onCancel: {
@@ -130,15 +165,6 @@ enum Shell {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(returning: (try? handle.readToEnd()) ?? Data())
-            }
-        }
-    }
-
-    private static func waitForExit(_ process: Process) async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                process.waitUntilExit()
-                continuation.resume()
             }
         }
     }
