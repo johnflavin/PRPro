@@ -55,6 +55,8 @@ struct SidebarView: View {
                     .help("Add a repository in Settings")
                 }
             }
+            // A collapsible header shows a Hide button on hover, which shoves the + aside.
+            .collapsible(false)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
