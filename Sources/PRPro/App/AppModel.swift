@@ -49,6 +49,7 @@ final class AppModel {
     var conversationErrors: [String: String] = [:]
     var loadingConversations: Set<String> = []
     var showingAddPR = false
+    var showingAddRepo = false
     var viewer = ""
     var lastPoll: Date?
     var pollError: String?
@@ -107,6 +108,7 @@ final class AppModel {
         tracked = Dictionary(file.prs.map { ($0.id, $0) }) { first, _ in first }
         viewer = file.viewer
         lastPoll = file.checkedAt
+        if case .repo(let slug) = mailbox, !settings.sidebarRepos.contains(slug) { mailbox = .watching }
         if !hasChecked { legacy = LegacyLists.load() }
         recoverAfterLaunch()
         pruneArchive()
@@ -606,15 +608,34 @@ final class AppModel {
 
     // MARK: - Organizations and repositories
 
-    /// Adds settings for an owner or owner/repo, and for a repository's owner too.
+    /// Adds settings for an owner or owner/repo, and for a repository's owner too. Adding a repository follows it.
     func addScope(_ scope: String) {
         if scope.contains("/") {
+            var updated = settings
             let owner = AppSettings.owner(of: scope)
-            if settings.orgKey(owner) == nil { settings.orgs[owner] = ReviewPolicy() }
-            if settings.repoKey(scope) == nil { settings.repos[scope] = ReviewPolicy() }
+            if updated.orgKey(owner) == nil { updated.orgs[owner] = ReviewPolicy() }
+            var policy = updated.ownPolicy(scope)
+            policy.follow = true
+            updated.setOwnPolicy(policy, for: scope)
+            settings = updated
         } else if settings.orgKey(scope) == nil {
             settings.orgs[scope] = ReviewPolicy()
         }
+    }
+
+    /// Stops listing every pull request in a repository. Its other settings stay.
+    func unfollowRepository(_ slug: String) {
+        guard let key = settings.repoKey(slug) else { return }
+        var updated = settings
+        var policy = updated.ownPolicy(key)
+        policy.follow = updated.inherited(by: key).followed ? false : nil
+        policy.followingSince = nil
+        if policy == ReviewPolicy() {
+            updated.repos[key] = nil
+        } else {
+            updated.setOwnPolicy(policy, for: key)
+        }
+        settings = updated
     }
 
     /// Removes an owner's or repository's settings. Removing an owner removes its repositories' too.
@@ -629,7 +650,6 @@ final class AppModel {
             }
         }
         settings = updated
-        if case .repo(let slug) = mailbox, settings.repoKey(slug) == nil { mailbox = .watching }
     }
 
     /// The owner or owner/repo as GitHub names it, checking that it exists and the token can see it.
@@ -643,6 +663,12 @@ final class AppModel {
         let owners = Set(slugs.map { AppSettings.owner(of: $0) })
         return (owners.filter { settings.orgKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() }
                 + slugs.filter { settings.repoKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() })
+    }
+
+    /// Repositories seen in pull requests and local clones that aren't followed yet.
+    var repoSuggestions: [String] {
+        let slugs = Set((tracked.values.map(\.pr) + reviews.map(\.pr)).map(\.key.slug) + repos.map(\.slug))
+        return slugs.filter { !settings.policy(for: $0).followed }.sorted { $0.lowercased() < $1.lowercased() }
     }
 
     // MARK: - GitHub sign-in
@@ -965,7 +991,7 @@ final class AppModel {
             Task { await poll() }
         }
         if settings.archiveDays != old.archiveDays { pruneArchive() }
-        if case .repo(let slug) = mailbox, settings.repoKey(slug) == nil { mailbox = .watching }
+        if case .repo(let slug) = mailbox, !settings.sidebarRepos.contains(slug) { mailbox = .watching }
         if settings.notify && !old.notify { Notifier.requestAuthorization() }
         if settings.reviewDefaults != old.reviewDefaults || settings.orgs != old.orgs || settings.repos != old.repos {
             autoQueue()

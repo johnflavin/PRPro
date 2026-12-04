@@ -33,6 +33,7 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         let selection = Binding<Mailbox?>(get: { model.mailbox }, set: { if let box = $0 { model.mailbox = box } })
         List(selection: selection) {
             Section("Pull Requests") {
@@ -41,18 +42,27 @@ struct SidebarView: View {
                 }
             }
             Section {
-                ForEach(model.settings.repos.keys.sorted { $0.lowercased() < $1.lowercased() }, id: \.self) { slug in
+                ForEach(model.settings.sidebarRepos, id: \.self) { slug in
                     row(.repo(slug))
+                        .contextMenu {
+                            Button("Remove Repository") { model.unfollowRepository(slug) }
+                        }
                 }
             } header: {
                 HStack {
                     Text("Repositories")
                     Spacer()
-                    SettingsLink {
+                    Button { model.showingAddRepo = true } label: {
                         Image(systemName: "plus")
                     }
                     .buttonStyle(.borderless)
-                    .help("Add a repository in Settings")
+                    .help("Add a repository")
+                    .popover(isPresented: $model.showingAddRepo, arrowEdge: .bottom) {
+                        AddScopeView(repositoriesOnly: true) { slug in
+                            model.showingAddRepo = false
+                            model.mailbox = .repo(model.settings.repoKey(slug) ?? slug)
+                        }
+                    }
                 }
             }
             // A collapsible header shows a Hide button on hover, which shoves the + aside.

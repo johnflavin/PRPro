@@ -34,6 +34,8 @@ enum DebugHooks {
                 if let id = info["start"], let pr = model.tracked[id]?.pr { model.startReview(pr, options: model.reviewOptions(for: pr)) }
                 if let text = info["addPR"] { Task { try? await model.addPullRequest(text) } }
                 if info["showAddPR"] == "1" { model.showingAddPR = true }
+                if info["showAddRepo"] == "1" { model.showingAddRepo = true }
+                if let slug = info["unfollow"] { model.unfollowRepository(slug) }
                 if let scope = info["addScope"] { model.addScope(scope) }
                 if let scope = info["removeScope"] { model.removeScope(scope) }
                 if let scope = info["follow"] {
@@ -139,7 +141,11 @@ enum DebugHooks {
     }
 
     private static func snapshot(windowTitle: String?, to path: String) {
-        let window = windowTitle == "sheet" ? NSApp.windows.first { $0.isSheet && $0.isVisible } : window(titled: windowTitle)
+        let window = switch windowTitle {
+        case "sheet": NSApp.windows.first { $0.isSheet && $0.isVisible }
+        case "popover": NSApp.windows.first { $0.className.contains("Popover") && $0.isVisible }
+        default: window(titled: windowTitle)
+        }
         guard let view = window?.contentView?.superview ?? window?.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             let titles = NSApp.windows.map { "\($0.title) id=\($0.identifier?.rawValue ?? "") visible=\($0.isVisible)" }.joined(separator: "\n")

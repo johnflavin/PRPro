@@ -370,6 +370,11 @@ extension AppSettings {
         return owners.sorted() + repos.sorted()
     }
 
+    /// Followed repositories that were added one by one, as the sidebar lists them.
+    var sidebarRepos: [String] {
+        repos.keys.filter { policy(for: $0).followed }.sorted { $0.lowercased() < $1.lowercased() }
+    }
+
     /// Notes when following started, so pull requests opened before then aren't new, nor reviewed automatically.
     mutating func recordFollowStarts() {
         func update(_ policy: inout ReviewPolicy) {

@@ -150,7 +150,7 @@ private struct PolicyForm: View {
                 } header: {
                     Text("Followed and reviewed pull requests")
                 } footer: {
-                    note("Pull requests in organizations and repositories you follow, and those you've reviewed, are listed while they're open and recently updated. To follow an organization or repository, add it with + and turn on Follow.")
+                    note("Pull requests in organizations and repositories you follow, and those you've reviewed, are listed while they're open and recently updated. Adding a repository with + follows it. To follow an organization, add it and turn on Follow.")
                 }
             } else {
                 Section {
@@ -329,7 +329,9 @@ private struct PolicyRow<Value: Equatable, Control: View>: View {
 }
 
 /// Finds an organization or repository and adds settings for it.
-private struct AddScopeView: View {
+/// Asks for an organization or repository to add. Adding a repository follows it.
+struct AddScopeView: View {
+    var repositoriesOnly = false
     var onAdd: (String) -> Void
     @Environment(AppModel.self) private var model
     @State private var text = ""
@@ -338,8 +340,12 @@ private struct AddScopeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Add an organization or repository").font(.headline)
-            TextField("Name", text: $text, prompt: Text("owner or owner/repo"))
+            Text(repositoriesOnly ? "Add a repository" : "Add an organization or repository").font(.headline)
+            if repositoriesOnly {
+                Text("Every open pull request in it will be listed.")
+                    .foregroundStyle(.secondary)
+            }
+            TextField("Name", text: $text, prompt: Text(repositoriesOnly ? "owner/repo or URL" : "owner or owner/repo"))
                 .labelsHidden()
                 .onSubmit { add(name) }
                 .onChange(of: text) { problem = nil }
@@ -388,13 +394,15 @@ private struct AddScopeView: View {
         }
         if value.hasSuffix(".git") { value.removeLast(4) }
         let parts = value.split(separator: "/", omittingEmptySubsequences: true).prefix(2)
+        if repositoriesOnly && parts.count < 2 { return nil }
         value = parts.joined(separator: "/")
         return value.range(of: #"^[A-Za-z0-9-]+(/[A-Za-z0-9._-]+)?$"#, options: .regularExpression) != nil ? value : nil
     }
 
     private var suggestions: [String] {
         let query = text.trimmingCharacters(in: .whitespaces).lowercased()
-        return Array(model.scopeSuggestions.filter { query.isEmpty || $0.lowercased().contains(query) }.prefix(8))
+        let all = repositoriesOnly ? model.repoSuggestions : model.scopeSuggestions
+        return Array(all.filter { query.isEmpty || $0.lowercased().contains(query) }.prefix(8))
     }
 
     private func add(_ name: String?) {
