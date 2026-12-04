@@ -221,7 +221,6 @@ struct PRRow: View {
                 .padding(.top, 5)
                 .accessibilityLabel(item.unread ? "Unread" : "")
             state.icon
-                .frame(width: 16)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -269,23 +268,30 @@ struct PRRow: View {
     }
 }
 
-/// How a pull request's state is shown in the list.
+/// How a pull request's state is shown in the list: the icon's shape and color for the review, a badge for checks that are failing or running.
 struct PRDisplayState {
+    enum ChecksBadge { case failing, running }
+
     var symbol: String
     var color: Color
     var text: String
     var detail: String
+    var checksBadge: ChecksBadge?
 
     init(_ item: TrackedPR, review: Review?, viewer: String) {
         let status = item.status
         let mine = item.isMine
         let myReview = status.reviewers.first { $0.login.caseInsensitiveCompare(viewer) == .orderedSame }
+        let conflicts = status.mergeable == "CONFLICTING"
+        let checksOK = status.checks == nil || status.checks == "SUCCESS"
+        let awaitingReview = status.reviewers.contains { $0.state == "REQUESTED" }
+        let approved = status.reviewDecision == "APPROVED" || (status.reviewDecision == nil && !awaitingReview)
         detail = status.activity?.summary(viewer: viewer) ?? "Opened by \(item.pr.author)"
         switch (status.state, review?.status) {
         case (.merged, _):
             (symbol, color, text) = ("arrow.triangle.merge", .purple, "Merged")
         case (.closed, _):
-            (symbol, color, text) = ("xmark.circle", .red, "Closed")
+            (symbol, color, text) = ("xmark.circle", .secondary, "Closed")
         case (_, .queued?), (_, .preparing?), (_, .running?):
             (symbol, color, text) = ("ellipsis.circle", .secondary, "Claude is reviewing")
         case (_, .drafted?):
@@ -298,28 +304,66 @@ struct PRDisplayState {
             } else if !mine && myReview?.state == "REQUESTED" {
                 (symbol, color, text) = ("eye", .blue, "Your review is requested")
             } else if status.reviewDecision == "CHANGES_REQUESTED" {
-                (symbol, color, text) = ("exclamationmark.circle", .red, "Changes requested")
+                (symbol, color, text) = ("exclamationmark.circle", .orange, "Changes requested")
+            } else if approved && checksOK && !conflicts {
+                (symbol, color, text) = ("checkmark.circle.fill", .green, "Ready to merge")
             } else if status.reviewDecision == "APPROVED" {
-                (symbol, color, text) = ("checkmark.circle", .green, "Approved")
-            } else if status.reviewDecision == "REVIEW_REQUIRED" {
-                (symbol, color, text) = ("clock", .orange, "Review required")
+                (symbol, color, text) = ("checkmark.circle", .secondary, "Approved")
             } else if status.reviewers.contains(where: { $0.state == "COMMENTED" }) {
                 (symbol, color, text) = ("text.bubble", .secondary, "Reviewed")
+            } else if status.reviewDecision == "REVIEW_REQUIRED" || awaitingReview {
+                (symbol, color, text) = ("clock", .secondary, "Waiting for review")
             } else {
-                (symbol, color, text) = ("arrow.triangle.pull", .green, "Open")
+                (symbol, color, text) = ("arrow.triangle.pull", .secondary, "Open")
             }
         }
-        if status.state == .open, status.checks == "FAILURE" || status.checks == "ERROR" {
-            text += " · checks failing"
-        } else if status.state == .open, status.mergeable == "CONFLICTING" {
-            text += " · conflicts"
+        guard status.state == .open else { return }
+        if conflicts { text += " · conflicts" }
+        switch status.checks {
+        case "FAILURE", "ERROR": checksBadge = .failing
+        case "PENDING", "EXPECTED": checksBadge = .running
+        default: break
+        }
+    }
+
+    /// The text, with the checks' state when it shows as a badge.
+    var help: String {
+        switch checksBadge {
+        case .failing: text + " · checks failing"
+        case .running: text + " · checks running"
+        case nil: text
         }
     }
 
     var icon: some View {
         Image(systemName: symbol)
             .foregroundStyle(color)
-            .help(text)
+            .frame(width: 16, height: 16)
+            .mask {
+                // Cut the icon away around the badge so the badge stands apart on any background.
+                Rectangle().overlay(alignment: .bottomTrailing) {
+                    if checksBadge != nil {
+                        Circle().frame(width: 12, height: 12).offset(x: 3, y: 3).blendMode(.destinationOut)
+                    }
+                }
+                .compositingGroup()
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let checksBadge {
+                    Circle()
+                        .fill(checksBadge == .failing ? Color.red : Color.gray)
+                        .overlay {
+                            Image(systemName: checksBadge == .failing ? "xmark" : "ellipsis")
+                                .font(.system(size: 5, weight: .black))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 9, height: 9)
+                        .offset(x: 1.5, y: 1.5)
+                }
+            }
+            .help(help)
+            .accessibilityElement()
+            .accessibilityLabel(help)
     }
 }
 
