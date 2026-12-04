@@ -81,10 +81,32 @@ enum ReviewStatus: String, Codable, Sendable {
 }
 
 enum Severity: String, Codable, CaseIterable, Sendable {
-    case blocking, important, question, suggestion, nit
+    case important
+    case preExisting = "pre_existing"
+    case nit
+
+    /// Also reads the severities older versions used.
+    init(agentValue raw: String) {
+        switch raw.lowercased() {
+        case "pre_existing", "pre-existing", "preexisting": self = .preExisting
+        case "nit", "suggestion", "question": self = .nit
+        default: self = .important
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(agentValue: try decoder.singleValueContainer().decode(String.self))
+    }
 
     var rank: Int { Severity.allCases.firstIndex(of: self) ?? 0 }
-    var label: String { rawValue.capitalized }
+
+    var label: String {
+        switch self {
+        case .important: "Important"
+        case .preExisting: "Pre-existing"
+        case .nit: "Nit"
+        }
+    }
 }
 
 enum ReviewEvent: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -98,7 +120,7 @@ enum ReviewEvent: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .comment: "Comment"
         case .approve: "Approve"
-        case .requestChanges: "Request changes"
+        case .requestChanges: "Request Changes"
         }
     }
 
@@ -113,7 +135,7 @@ enum ReviewEvent: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     init(agentValue: String) {
-        switch agentValue {
+        switch agentValue.lowercased() {
         case "approve": self = .approve
         case "request_changes": self = .requestChanges
         default: self = .comment
@@ -135,7 +157,12 @@ struct DraftComment: Codable, Identifiable, Hashable, Sendable {
     var line: Int
     var startLine: Int?
     var severity: Severity
+    /// Claude's text.
     var body: String
+    /// The user's own words, posted above Claude's text.
+    @DefaultEmpty var words = ""
+    /// Posts Claude's text as it is rather than as a quote.
+    var unquoted: Bool?
     var include = true
     /// False when the line isn't part of the diff; such comments are posted in the review body.
     var inDiff = true
@@ -145,11 +172,36 @@ struct DraftComment: Codable, Identifiable, Hashable, Sendable {
         return "\(path):\(line)"
     }
 
+    /// The comment as posted.
+    var text: String { Quoting.compose(words: words, claude: body, quoted: unquoted != true) }
+
+    var hasWords: Bool { !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     func blobURL(_ pr: PullRequest) -> URL {
         let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         let anchor = startLine.map { "#L\($0)-L\(line)" } ?? "#L\(line)"
         return URL(string: "https://github.com/\(pr.key.slug)/blob/\(pr.headSha)/\(encodedPath)\(anchor)")
             ?? pr.key.webURL
+    }
+
+    func sameSpot(as other: DraftComment) -> Bool {
+        path == other.path && line == other.line && startLine == other.startLine
+    }
+}
+
+/// Puts the user's words above Claude's, which are quoted unless the user chose otherwise.
+enum Quoting {
+    static func compose(words: String, claude: String, quoted: Bool) -> String {
+        let mine = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let theirs = claude.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [mine, quoted ? quote(theirs) : theirs].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    static func quote(_ text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        return text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.isEmpty ? ">" : "> " + $0 }
+            .joined(separator: "\n")
     }
 }
 
@@ -191,27 +243,18 @@ struct LogEntry: Codable, Hashable, Sendable, Identifiable {
     static func error(_ text: String) -> LogEntry { LogEntry(kind: .error, text: text) }
 }
 
-/// A temporary checkout of a pull request, plus the context files given to the agent.
+/// A review's working files: the pull request's diff, Claude's draft, and for background reviews a checkout.
 struct Workspace: Codable, Hashable, Sendable {
     var repoPath: String
     var runDir: String
     var mergeBase = ""
+    /// Background reviews run in a temporary checkout of the pull request's head.
+    var hasWorktree: Bool?
 
     var worktree: String { runDir + "/src" }
-    var contextDir: String { runDir + "/context" }
-    /// The unannotated diff, kept outside the directory the agent can read.
     var rawDiffPath: String { runDir + "/raw.diff" }
-    /// The draft as JSON. Edits made to it outside the app are picked up.
-    var draftPath: String { runDir + "/draft.json" }
-}
-
-struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
-    enum Role: String, Codable, Sendable { case user, assistant, note, error }
-
-    var id = UUID()
-    var at = Date()
-    var role: Role
-    var text: String
+    /// Where Claude's submit_review tool writes the draft.
+    var claudeDraftPath: String { runDir + "/claude-draft.json" }
 }
 
 /// Decodes a missing key as an empty collection, so files saved by older versions still load.
@@ -225,11 +268,65 @@ struct DefaultEmpty<T: Codable & RangeReplaceableCollection>: Codable {
 }
 
 extension DefaultEmpty: Sendable where T: Sendable {}
+extension DefaultEmpty: Equatable where T: Equatable {}
+extension DefaultEmpty: Hashable where T: Hashable {}
 
 extension KeyedDecodingContainer {
     func decode<T>(_ type: DefaultEmpty<T>.Type, forKey key: Key) throws -> DefaultEmpty<T> {
         try decodeIfPresent(type, forKey: key) ?? DefaultEmpty(wrappedValue: T())
     }
+}
+
+/// Where Claude does a review.
+enum ReviewPlace: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// In a herdr tab the user can watch and talk to.
+    case herdr
+    case background
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .herdr: "A herdr tab"
+        case .background: "The background"
+        }
+    }
+}
+
+/// The herdr tab a review runs in.
+struct HerdrTab: Codable, Hashable, Sendable {
+    var workspaceID: String
+    var tabID: String
+    var paneID: String
+    var cwd: String
+}
+
+/// A draft as Claude gave it through the submit_review tool.
+struct ClaudeDraft: Codable, Equatable, Sendable {
+    struct Comment: Codable, Equatable, Sendable {
+        var path: String
+        var line: Int
+        var startLine: Int?
+        var severity: String
+        var body: String
+
+        enum CodingKeys: String, CodingKey {
+            case path, line, startLine = "start_line", severity, body
+        }
+    }
+
+    var summary: String
+    var event: String?
+    var comments: [Comment]
+}
+
+/// The editable parts of a draft, kept to undo a revision from Claude.
+struct DraftSnapshot: Codable, Equatable, Sendable {
+    var summary: String
+    var summaryWords: String
+    var summaryUnquoted: Bool?
+    var event: ReviewEvent
+    var comments: [DraftComment]
 }
 
 struct Review: Codable, Identifiable, Sendable {
@@ -240,17 +337,28 @@ struct Review: Codable, Identifiable, Sendable {
     var startedAt: Date?
     var finishedAt: Date?
     var automatic = false
-    var scopePresetID: String
-    var voicePresetID: String
-    var extraInstructions = ""
+    /// Nil for reviews from before herdr, which ran in the background.
+    var place: ReviewPlace?
+    /// What Claude was asked, such as `/prpro:review high 1302`.
+    var command: String?
     var model: String
+    /// The review's level, from low to max.
     var effort: String
+    /// Claude's summary.
     var summary = ""
+    /// The user's own words, posted above Claude's summary.
+    @DefaultEmpty var summaryWords = ""
+    var summaryUnquoted: Bool?
     var event: ReviewEvent = .comment
     var comments: [DraftComment] = []
     var costUSD: Double?
     var sessionID: String?
     var workspace: Workspace?
+    var herdr: HerdrTab?
+    /// What herdr last reported the agent doing: working, blocked, idle or done.
+    var agentStatus: String?
+    /// Claude in herdr hasn't been given the command yet, because it started up asking something.
+    var commandPending: Bool?
     var log: [LogEntry] = []
     var error: String?
     var postedURL: String?
@@ -261,23 +369,24 @@ struct Review: Codable, Identifiable, Sendable {
     var postedNote: String?
     /// The review as last seen on GitHub, for reviews sent as pending.
     var onGitHub: PostedReview?
-    @DefaultEmpty var conversation: [ChatMessage] = []
-    /// The draft before the last change Claude or draft.json made, for undo.
-    var previousDraft: DraftFile?
+    /// Claude's latest draft, as it gave it.
+    var claudeDraft: ClaudeDraft?
+    /// A draft from Claude that came after the user changed Claude's text here, waiting for them to choose.
+    var incomingDraft: ClaudeDraft?
+    /// The draft before Claude's last revision, for undo.
+    var undoDraft: DraftSnapshot?
+    /// What Claude's last revision changed.
+    var revisionNote: String?
     var budget: Limit?
     var timeLimit: Limit?
     var completion: Completion?
     var verdict: VerdictRules?
 
-    init(pr: PullRequest, options: ReviewOptions, extra: String = "", automatic: Bool = false) {
+    init(pr: PullRequest, options: ReviewOptions, command: String, place: ReviewPlace, automatic: Bool = false) {
         self.pr = pr
         self.automatic = automatic
-        scopePresetID = options.scopePresetID
-        voicePresetID = options.voicePresetID
-        extraInstructions = [options.instructions, extra]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
+        self.place = place
+        self.command = command
         model = options.model
         effort = options.effort
         budget = options.budget
@@ -286,14 +395,83 @@ struct Review: Codable, Identifiable, Sendable {
         verdict = options.verdict
     }
 
-    mutating func apply(_ result: PipelineResult) {
-        pr = result.pr
-        workspace = result.workspace
-        summary = result.output.summary
-        event = result.output.event
-        comments = result.output.comments
-        costUSD = result.output.costUSD
-        sessionID = result.output.sessionID
+    var runsIn: ReviewPlace { place ?? .background }
+
+    var summaryText: String { Quoting.compose(words: summaryWords, claude: summary, quoted: summaryUnquoted != true) }
+
+    var snapshot: DraftSnapshot {
+        DraftSnapshot(summary: summary, summaryWords: summaryWords, summaryUnquoted: summaryUnquoted, event: event, comments: comments)
+    }
+
+    mutating func restore(_ snapshot: DraftSnapshot) {
+        summary = snapshot.summary
+        summaryWords = snapshot.summaryWords
+        summaryUnquoted = snapshot.summaryUnquoted
+        event = snapshot.event
+        comments = snapshot.comments
+    }
+
+    /// Whether the user changed Claude's own text, which a new draft from Claude would replace.
+    var changedClaudeText: Bool {
+        guard let draft = claudeDraft else { return false }
+        if summary != draft.summary.trimmed { return true }
+        return comments.count != draft.comments.count
+            || zip(comments, draft.comments).contains { $0.body != $1.body.trimmed }
+    }
+
+    /// Makes Claude's draft the current one. The user's words, include choices and quoting carry over to comments
+    /// on the same lines. Returns what changed from Claude's previous draft, if there was one.
+    @discardableResult
+    mutating func take(_ draft: ClaudeDraft, index: DiffIndex) -> String? {
+        var unused = comments
+        let incoming = draft.comments.map { source -> DraftComment in
+            var comment = DraftComment(path: Self.relative(source.path, workspace: workspace), line: source.line,
+                                       startLine: source.startLine.flatMap { $0 < source.line ? $0 : nil },
+                                       severity: Severity(agentValue: source.severity), body: source.body.trimmed)
+            if let i = unused.firstIndex(where: { $0.sameSpot(as: comment) }) {
+                let old = unused.remove(at: i)
+                comment.id = old.id
+                comment.words = old.words
+                comment.unquoted = old.unquoted
+                comment.include = old.include
+            }
+            index.place(&comment)
+            return comment
+        }
+        let changes = claudeDraft.flatMap { Self.changes(from: $0, to: draft) }
+        summary = draft.summary.trimmed
+        event = ReviewEvent(agentValue: draft.event ?? "comment")
+        comments = incoming
+        claudeDraft = draft
+        incomingDraft = nil
+        return changes
+    }
+
+    /// A short description of how Claude's new draft differs from its last, or nil if it doesn't.
+    static func changes(from old: ClaudeDraft, to new: ClaudeDraft) -> String? {
+        func spot(_ c: ClaudeDraft.Comment) -> String { "\(c.path):\(c.startLine ?? 0)-\(c.line)" }
+        let oldBySpot = Dictionary(old.comments.map { (spot($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let newSpots = Set(new.comments.map(spot))
+        let added = new.comments.filter { oldBySpot[spot($0)] == nil }.count
+        let removed = old.comments.filter { !newSpots.contains(spot($0)) }.count
+        let reworded = new.comments.filter { c in oldBySpot[spot(c)].map { $0.body != c.body || $0.severity != c.severity } ?? false }.count
+        var parts: [String] = []
+        if old.summary.trimmed != new.summary.trimmed { parts.append("rewrote the summary") }
+        for (count, verb) in [(added, "added"), (removed, "removed"), (reworded, "reworded")] where count > 0 {
+            parts.append("\(verb) \(count) comment\(count == 1 ? "" : "s")")
+        }
+        guard !parts.isEmpty else { return nil }
+        let text = parts.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    private static func relative(_ path: String, workspace: Workspace?) -> String {
+        var path = path
+        for prefix in [workspace?.worktree, workspace?.repoPath].compactMap({ $0 }).map({ $0 + "/" }) + ["./"]
+            where path.hasPrefix(prefix) {
+            path.removeFirst(prefix.count)
+        }
+        return path
     }
 
     /// Updates a pending review from GitHub, where it may have been edited, submitted or deleted.
@@ -310,4 +488,8 @@ struct Review: Codable, Identifiable, Sendable {
             postedEvent = ReviewEvent(reviewState: posted.state)
         }
     }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

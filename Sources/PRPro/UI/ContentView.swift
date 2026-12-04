@@ -40,6 +40,7 @@ struct SidebarView: View {
                 ForEach(Mailbox.fixed, id: \.self) { box in
                     row(box)
                 }
+                row(.claudeReviews)
             }
             Section {
                 ForEach(model.settings.sidebarRepos, id: \.self) { slug in
@@ -158,7 +159,8 @@ struct PRListView: View {
             if items.isEmpty { emptyState }
         }
         .navigationTitle(model.mailbox.title)
-        .navigationSubtitle(model.filter == .all ? "" : model.filter.label)
+        .navigationSubtitle(model.filter != .all ? model.filter.label
+                            : model.mailbox == .claudeReviews ? "Running, waiting for you, or ready to post" : "")
         .toolbar {
             ToolbarItem {
                 Menu {
@@ -250,7 +252,7 @@ struct PRRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let state = PRDisplayState(item, review: model.latestReview(item.id), viewer: model.viewer)
+        let state = PRDisplayState(item, viewer: model.viewer)
         HStack(alignment: .top, spacing: 6) {
             Circle()
                 .fill(item.unread ? Color.accentColor : .clear)
@@ -281,10 +283,14 @@ struct PRRow: View {
                         .lineLimit(1)
                 }
                 .font(.caption)
-                Text(state.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let review = model.activeReview(item.id) {
+                    ReviewStatusLine(review: review)
+                } else {
+                    Text(state.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -315,7 +321,7 @@ struct PRDisplayState {
     var detail: String
     var checksBadge: ChecksBadge?
 
-    init(_ item: TrackedPR, review: Review?, viewer: String) {
+    init(_ item: TrackedPR, viewer: String) {
         let status = item.status
         let mine = item.isMine
         let myReview = status.reviewers.first { $0.login.caseInsensitiveCompare(viewer) == .orderedSame }
@@ -324,18 +330,12 @@ struct PRDisplayState {
         let awaitingReview = status.reviewers.contains { $0.state == "REQUESTED" }
         let approved = status.reviewDecision == "APPROVED" || (status.reviewDecision == nil && !awaitingReview)
         detail = status.activity?.summary(viewer: viewer) ?? "Opened by \(item.pr.author)"
-        switch (status.state, review?.status) {
-        case (.merged, _):
+        switch status.state {
+        case .merged:
             (symbol, color, text) = ("arrow.triangle.merge", .purple, "Merged")
-        case (.closed, _):
+        case .closed:
             (symbol, color, text) = ("xmark.circle", .secondary, "Closed")
-        case (_, .queued?), (_, .preparing?), (_, .running?):
-            (symbol, color, text) = ("ellipsis.circle", .secondary, "Claude is reviewing")
-        case (_, .drafted?):
-            (symbol, color, text) = ("doc.text", .orange, "Claude's draft is ready")
-        case (_, .pending?):
-            (symbol, color, text) = ("paperplane", .blue, "Your review is pending")
-        default:
+        case .open:
             if item.pr.isDraft {
                 (symbol, color, text) = ("circle.dashed", .secondary, "Draft")
             } else if !mine && myReview?.state == "REQUESTED" {
@@ -458,6 +458,46 @@ struct AddPullRequestSheet: View {
                 problem = error.localizedDescription
             }
             adding = false
+        }
+    }
+}
+
+/// A list row's line about Claude's review of the pull request.
+struct ReviewStatusLine: View {
+    let review: Review
+
+    var body: some View {
+        let (text, tint) = Self.describe(review)
+        HStack(spacing: 4) {
+            Image(systemName: "sparkles").font(.system(size: 9))
+            Text(text)
+        }
+        .font(.caption)
+        .foregroundStyle(tint)
+        .lineLimit(1)
+    }
+
+    static func describe(_ review: Review) -> (String, Color) {
+        switch review.status {
+        case .queued:
+            return ("Claude's review is waiting to start", .secondary)
+        case .preparing, .running:
+            if review.herdr != nil, let status = review.agentStatus, status != "working" {
+                return ("Claude is waiting for you in herdr", .orange)
+            }
+            return (review.runsIn == .herdr ? "Claude is reviewing in herdr" : "Claude is reviewing in the background", .secondary)
+        case .drafted:
+            if review.incomingDraft != nil { return ("Claude has a new draft", .orange) }
+            let count = review.comments.filter(\.include).count
+            return ("Claude's draft is ready: \(count) comment\(count == 1 ? "" : "s")", .primary)
+        case .posting:
+            return ("Posting your review", .secondary)
+        case .pending:
+            return ("Your review is pending on GitHub", .blue)
+        case .failed:
+            return ("Claude's review stopped", .red)
+        case .posted, .dismissed:
+            return ("", .secondary)
         }
     }
 }

@@ -38,8 +38,23 @@ struct PRProApp: App {
                 }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 Divider()
-                Button("Review with Claude") { model.detailTab = .review }
-                    .disabled(item?.isOpen != true)
+                let review = item.flatMap { model.activeReview($0.id) }
+                Button("Review with Claude") { if let item { model.quickReview(item) } }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(!model.canStartReview(item))
+                Button("Review with Options…") { if let item { model.showReviewOptions(item) } }
+                    .keyboardShortcut("r", modifiers: [.command, .shift, .option])
+                    .disabled(!model.canStartReview(item))
+                Button("Go to Your Draft") { model.draftScrollRequest = UUID() }
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
+                    .disabled(review == nil)
+                Button("Show Review in herdr") { if let review { model.showInHerdr(review.id) } }
+                    .disabled(review?.herdr == nil)
+                Button("Post Review") { if let review { model.post(review.id, event: review.event) } }
+                    .disabled(review?.status != .drafted)
+                Button("Discard Review") { if let review { model.dismiss(review.id) } }
+                    .disabled(review.map { ![.drafted, .failed].contains($0.status) } ?? true)
+                Divider()
                 Button("Open on GitHub") {
                     if let item { NSWorkspace.shared.open(item.pr.key.webURL) }
                 }

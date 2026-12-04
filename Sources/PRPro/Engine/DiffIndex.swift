@@ -1,9 +1,17 @@
 import Foundation
 
 /// The new-file lines a unified diff shows, which are the lines GitHub accepts inline comments on.
-struct DiffIndex {
+struct DiffIndex: Sendable {
+    /// A line of the new file as the diff shows it.
+    struct Line: Hashable, Sendable {
+        var number: Int
+        var added: Bool
+        var text: String
+    }
+
     private var lines: [String: Set<Int>] = [:]
     private var hunks: [String: [ClosedRange<Int>]] = [:]
+    private var texts: [String: [Int: Line]] = [:]
 
     init(diff: String) {
         var path: String?
@@ -13,14 +21,20 @@ struct DiffIndex {
             if oldLeft > 0 || newLeft > 0 {
                 switch raw.first {
                 case "+":
-                    if let path { lines[path, default: []].insert(newLine) }
+                    if let path {
+                        lines[path, default: []].insert(newLine)
+                        texts[path, default: [:]][newLine] = Line(number: newLine, added: true, text: String(raw.dropFirst()))
+                    }
                     newLine += 1; newLeft -= 1
                 case "-":
                     oldLeft -= 1
                 case "\\":
                     break
                 default:
-                    if let path { lines[path, default: []].insert(newLine) }
+                    if let path {
+                        lines[path, default: []].insert(newLine)
+                        texts[path, default: [:]][newLine] = Line(number: newLine, added: false, text: String(raw.dropFirst()))
+                    }
                     newLine += 1; newLeft -= 1; oldLeft -= 1
                 }
                 if oldLeft <= 0, newLeft <= 0, let path, newLine > hunkStart {
@@ -84,6 +98,18 @@ struct DiffIndex {
            !(comment.inDiff && start < comment.line && sameHunk(path: comment.path, start, comment.line)) {
             comment.startLine = nil
         }
+    }
+
+    /// The commented lines with a few lines of the diff before them, at most `limit` lines in all.
+    func context(path: String, line: Int, startLine: Int?, before: Int = 3, limit: Int = 8) -> [Line] {
+        guard let known = texts[path], known[line] != nil else { return [] }
+        var shown: [Line] = []
+        var number = line
+        while let found = known[number], number >= (startLine ?? line) - before {
+            shown.insert(found, at: 0)
+            number -= 1
+        }
+        return Array(shown.suffix(limit))
     }
 
     func contains(path: String, line: Int) -> Bool {

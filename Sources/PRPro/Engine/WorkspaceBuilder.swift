@@ -1,13 +1,13 @@
 import Foundation
 
-/// Creates and removes the temporary worktrees reviews run in.
-/// Worktrees share the local clone's objects and leave its working tree and branches alone.
+/// Creates and removes reviews' working files. Background reviews also get a temporary worktree,
+/// which shares the local clone's objects and leaves its working tree and branches alone.
 enum WorkspaceBuilder {
-    static func prepare(pr: PullRequest, repoPath: String, git: Git,
+    static func prepare(pr: PullRequest, repoPath: String, git: Git, worktree: Bool,
                         log: @escaping @Sendable (String) -> Void) async throws -> Workspace {
         let key = pr.key
         let name = "\(key.owner)-\(key.repo)-\(key.number)-\(pr.headSha.prefix(7))-\(UUID().uuidString.prefix(4).lowercased())"
-        var workspace = Workspace(repoPath: repoPath, runDir: Paths.runs + "/" + name)
+        var workspace = Workspace(repoPath: repoPath, runDir: Paths.runs + "/" + name, hasWorktree: worktree)
 
         var missing: [String] = []
         for sha in [pr.headSha, pr.baseSha] where !missing.contains(sha) {
@@ -19,25 +19,19 @@ enum WorkspaceBuilder {
                                "https://github.com/\(key.slug).git"] + missing, in: repoPath)
         }
 
-        try FileManager.default.createDirectory(atPath: workspace.contextDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: workspace.runDir, withIntermediateDirectories: true)
         do {
             try record(workspace)
-            log("Checking out \(pr.headSha.prefix(7)) in a temporary worktree…")
-            try await git.run(["worktree", "add", "--detach", "--quiet", workspace.worktree, pr.headSha], in: repoPath)
-
+            if worktree {
+                log("Checking out \(pr.headSha.prefix(7)) in a temporary worktree…")
+                try await git.run(["worktree", "add", "--detach", "--quiet", workspace.worktree, pr.headSha], in: repoPath)
+            }
             let mergeBase = try await git.run(["merge-base", pr.baseSha, pr.headSha], in: repoPath)
             workspace.mergeBase = mergeBase
             try record(workspace)
-
-            let range = [mergeBase, pr.headSha]
-            let diff = try await git.output(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"] + range, in: repoPath)
-            let stat = try await git.output(["diff", "--no-color", "--stat=160", "-M"] + range, in: repoPath)
-            let commits = try await git.output(["log", "--no-color", "--reverse", "--format=- %h %s (%an)",
-                                                "\(mergeBase)..\(pr.headSha)"], in: repoPath)
+            let diff = try await git.output(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, pr.headSha],
+                                            in: repoPath)
             try diff.write(toFile: workspace.rawDiffPath, atomically: true, encoding: .utf8)
-            try DiffIndex.annotate(diff).write(toFile: workspace.contextDir + "/pr.diff", atomically: true, encoding: .utf8)
-            try describe(pr, mergeBase: mergeBase, stat: stat, commits: commits)
-                .write(toFile: workspace.contextDir + "/pr.md", atomically: true, encoding: .utf8)
             return workspace
         } catch {
             let ws = workspace
@@ -47,7 +41,7 @@ enum WorkspaceBuilder {
     }
 
     static func remove(_ workspace: Workspace) async {
-        if let git = Git.make(), FileManager.default.fileExists(atPath: workspace.worktree) {
+        if workspace.hasWorktree != false, let git = Git.make(), FileManager.default.fileExists(atPath: workspace.worktree) {
             _ = try? await git.run(["worktree", "remove", "--force", workspace.worktree], in: workspace.repoPath)
         }
         try? FileManager.default.removeItem(atPath: workspace.runDir)
@@ -70,30 +64,5 @@ enum WorkspaceBuilder {
 
     private static func record(_ workspace: Workspace) throws {
         try JSONEncoder().encode(workspace).write(to: URL(fileURLWithPath: workspace.runDir + "/run.json"))
-    }
-
-    private static func describe(_ pr: PullRequest, mergeBase: String, stat: String, commits: String) -> String {
-        let body = pr.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return """
-            # \(pr.title)
-
-            - Pull request: \(pr.url)
-            - Author: @\(pr.author)
-            - Base: \(pr.baseRef) (merge base \(mergeBase.prefix(10)))
-            - Head: \(pr.headRef) (\(pr.headSha.prefix(10)))
-            - Size: +\(pr.additions) -\(pr.deletions) in \(pr.changedFiles) files
-
-            ## Description
-
-            \(body.isEmpty ? "(No description.)" : body)
-
-            ## Commits
-
-            \(commits.trimmingCharacters(in: .whitespacesAndNewlines))
-
-            ## Files changed
-
-            \(stat.trimmingCharacters(in: .newlines))
-            """
     }
 }

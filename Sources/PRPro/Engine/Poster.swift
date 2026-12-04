@@ -11,14 +11,15 @@ struct PostOutcome: Sendable {
 enum Poster {
     /// The body for GitHub's create-review endpoint. A nil `event` creates a pending review.
     /// Comments on lines outside the diff, or all comments when `inline` is false, go in the review body.
+    /// Claude's text is quoted below the user's words unless the user chose otherwise.
     static func payload(for review: Review, event: ReviewEvent?, footer: String, inline: Bool = true) -> [String: Any] {
         let included = review.comments.filter(\.include)
         let inlineComments = inline ? included.filter(\.inDiff) : []
         let bodyComments = inline ? included.filter { !$0.inDiff } : included
 
-        var parts = [review.summary.trimmingCharacters(in: .whitespacesAndNewlines)]
+        var parts = [review.summaryText]
         if !bodyComments.isEmpty {
-            parts.append(bodyComments.map { "**[`\($0.location)`](\($0.blobURL(review.pr)))**\n\($0.body)" }
+            parts.append(bodyComments.map { "**[`\($0.location)`](\($0.blobURL(review.pr)))**\n\n\($0.text)" }
                 .joined(separator: "\n\n"))
         }
         parts.append(footer.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -27,7 +28,7 @@ enum Poster {
             "commit_id": review.pr.headSha,
             "body": parts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
             "comments": inlineComments.map { comment -> [String: Any] in
-                var dict: [String: Any] = ["path": comment.path, "line": comment.line, "side": "RIGHT", "body": comment.body]
+                var dict: [String: Any] = ["path": comment.path, "line": comment.line, "side": "RIGHT", "body": comment.text]
                 if let start = comment.startLine {
                     dict["start_line"] = start
                     dict["start_side"] = "RIGHT"

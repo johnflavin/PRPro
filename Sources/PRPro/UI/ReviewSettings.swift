@@ -195,8 +195,8 @@ private struct PolicyForm: View {
 
             Section {
                 row("Model", \.model) { ModelField(text: $0) }
-                row("Effort", \.effort) { value in
-                    Picker("Effort", selection: value) {
+                row("Level", \.effort) { value in
+                    Picker("Level", selection: value) {
                         ForEach(ModelField.efforts, id: \.self) { Text($0).tag($0) }
                     }
                 }
@@ -212,19 +212,9 @@ private struct PolicyForm: View {
                 note("The cost limit is measured at API prices and stops runaway reviews. With a subscription, reviews count against your usage limits instead.")
             }
 
-            Section("Instructions") {
-                row("Scope", \.scopePresetID) { value in
-                    Picker("Scope", selection: value) {
-                        ForEach(model.presets(.scope)) { Text($0.name).tag($0.id) }
-                    }
-                }
-                row("Voice", \.voicePresetID) { value in
-                    Picker("Voice", selection: value) {
-                        ForEach(model.presets(.voice)) { Text($0.name).tag($0.id) }
-                    }
-                }
+            Section("Review command") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Additional instructions")
+                    Text("Focus")
                     TextEditor(text: Binding(
                         get: { policy.wrappedValue.instructions ?? "" },
                         set: { policy.wrappedValue.instructions = $0.isEmpty && !scope.isEmpty ? nil : $0 }))
@@ -273,9 +263,9 @@ private struct PolicyForm: View {
 
     private var instructionsNote: String {
         switch parentName {
-        case nil: "Added to every review."
-        case "All Repositories"?: "Added to reviews in \(scope), after the instructions for All Repositories."
-        case let owner?: "Added to reviews in \(scope), after the instructions for All Repositories and \(owner)."
+        case nil: "Added to the end of every review command, such as a question for Claude or something to look at closely."
+        case "All Repositories"?: "Added to review commands in \(scope), after the focus for All Repositories."
+        case let owner?: "Added to review commands in \(scope), after the focus for All Repositories and \(owner)."
         }
     }
 

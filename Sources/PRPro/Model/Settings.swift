@@ -71,16 +71,21 @@ enum AutoCompletion: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 enum RequestChangesRule: String, Codable, CaseIterable, Identifiable, Sendable {
-    case never, claude, blocking, important
+    case never, claude, important
 
     var id: String { rawValue }
+
+    /// Also reads the rules older versions saved.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RequestChangesRule(rawValue: raw) ?? .important
+    }
 
     var label: String {
         switch self {
         case .never: "Never"
         case .claude: "When Claude recommends it"
-        case .blocking: "When there are blocking findings"
-        case .important: "When there are important or blocking findings"
+        case .important: "When there are important findings"
         }
     }
 }
@@ -96,7 +101,7 @@ enum ApproveRule: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "When Claude recommends it"
         case .clean: "When there are no findings"
         case .nits: "When there are only nits"
-        case .minor: "When there are only suggestions and nits"
+        case .minor: "When there are only nits and pre-existing issues"
         }
     }
 }
@@ -111,8 +116,7 @@ struct VerdictRules: Codable, Equatable, Sendable {
         let requestsChanges = switch requestChanges {
         case .never: false
         case .claude: recommended == .requestChanges
-        case .blocking: severities.contains(.blocking)
-        case .important: severities.contains { $0 == .blocking || $0 == .important }
+        case .important: severities.contains(.important)
         }
         if requestsChanges { return .requestChanges }
         let approves = switch approve {
@@ -120,7 +124,7 @@ struct VerdictRules: Codable, Equatable, Sendable {
         case .claude: recommended == .approve
         case .clean: severities.isEmpty
         case .nits: severities.allSatisfy { $0 == .nit }
-        case .minor: severities.allSatisfy { $0 == .nit || $0 == .suggestion }
+        case .minor: severities.allSatisfy { $0 != .important }
         }
         return approves ? .approve : .comment
     }
@@ -156,9 +160,7 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
     var budget: Limit?
     var timeLimit: Limit?
 
-    var scopePresetID: String?
-    var voicePresetID: String?
-    /// Added to the instructions from less specific levels rather than replacing them.
+    /// Added to the review command, after the focus from less specific levels.
     var instructions: String?
 
     var afterManual: Completion?
@@ -173,8 +175,8 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
         skipDraftPRs: true, reReviewOnPush: false,
         model: "opus", effort: "high",
         budget: Limit(on: true, value: 5), timeLimit: Limit(on: true, value: 30),
-        scopePresetID: Presets.defaultScopeID, voicePresetID: Presets.defaultVoiceID, instructions: "",
-        afterManual: .keep, afterAuto: .same, requestChanges: .blocking, approve: .nits, footer: "")
+        instructions: "",
+        afterManual: .keep, afterAuto: .same, requestChanges: .important, approve: .nits, footer: "")
 }
 
 /// The settings that apply somewhere, combined from each level.
@@ -209,8 +211,7 @@ struct EffectivePolicy: Sendable {
 
     func options(automatic: Bool) -> ReviewOptions {
         ReviewOptions(model: self[\.model], effort: self[\.effort], budget: self[\.budget], timeLimit: self[\.timeLimit],
-                      scopePresetID: self[\.scopePresetID], voicePresetID: self[\.voicePresetID],
-                      instructions: instructions, completion: completion(automatic: automatic), verdict: verdict)
+                      focus: instructions, completion: completion(automatic: automatic), verdict: verdict)
     }
 }
 
@@ -220,9 +221,8 @@ struct ReviewOptions: Equatable, Sendable {
     var effort: String
     var budget: Limit
     var timeLimit: Limit
-    var scopePresetID: String
-    var voicePresetID: String
-    var instructions: String
+    /// Added to the review command, such as a question for Claude or something to look at closely.
+    var focus: String
     var completion: Completion
     var verdict: VerdictRules
 }
@@ -272,6 +272,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var cloneDir = "~/Library/Application Support/PRPro/clones"
     var claudePath = ""
     var ghPath = ""
+    var herdrPath = ""
 
     /// Review settings for all repositories.
     var reviewDefaults = ReviewPolicy.builtIn
@@ -396,8 +397,6 @@ private struct LegacySettings: Decodable {
     var effort: String?
     var maxBudgetUSD: Double?
     var timeoutMinutes: Double?
-    var scopePresetID: String?
-    var voicePresetID: String?
     var extraInstructions: String?
     var footer: String?
 
@@ -421,8 +420,6 @@ private struct LegacySettings: Decodable {
         policy.effort = effort ?? policy.effort
         if let maxBudgetUSD { policy.budget = Limit(on: maxBudgetUSD > 0, value: maxBudgetUSD > 0 ? maxBudgetUSD : 5) }
         if let timeoutMinutes { policy.timeLimit = Limit(on: timeoutMinutes > 0, value: timeoutMinutes > 0 ? timeoutMinutes : 30) }
-        policy.scopePresetID = scopePresetID ?? policy.scopePresetID
-        policy.voicePresetID = voicePresetID ?? policy.voicePresetID
         policy.instructions = extraInstructions ?? policy.instructions
         policy.footer = footer ?? policy.footer
         return policy

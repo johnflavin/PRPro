@@ -10,20 +10,19 @@ reviews them with your local `claude` CLI.
   Settings → Reviews; move it with the toolbar. Merged and closed pull requests go to the Archive.
 - Marks pull requests with new activity from others as unread.
 - Checks GitHub using personal access tokens kept in the keychain, or optionally your `gh` login (Settings → GitHub).
-- Review settings (model, limits, instructions, automatic reviews, and what happens to a finished review)
-  apply to all repositories and can be overridden per organization and per repository (Settings → Reviews).
-- Runs reviews with `claude -p`, using your existing Claude login (subscription, not API billing).
-- Discuss a draft with the Claude session that wrote it, in the app or in a terminal. Claude can revise the
-  draft either way; in a terminal it does so by editing the draft's `draft.json`, which the app watches.
-- Reviews in a temporary worktree of your existing local clone; repositories without one are cloned
-  into `~/Library/Application Support/PRPro/clones`.
-- The agent can only read the checkout. The PR's own `.claude` settings, hooks, and MCP servers are ignored.
-- Review instructions come from a scope preset (what to look for) and a voice preset (how to write).
-  Any preset can be duplicated and edited.
+- Review settings (model, level, limits, a focus for the review command, automatic reviews, and what happens to a
+  finished review) apply to all repositories and can be overridden per organization and per repository
+  (Settings → Reviews).
+- Reviews with Claude Code's `/code-review`, through a small plugin that hands the findings back to the app. Reviews
+  you start run in a [herdr](https://herdr.dev) tab at the repository, where you can talk to Claude; automatic reviews,
+  and reviews when herdr isn't running, run `claude -p` in a temporary worktree of your local clone, where Claude can
+  only read. Both use your existing Claude login. Repositories without a local clone are cloned into
+  `~/Library/Application Support/PRPro/clones`.
+- The draft appears at the end of the conversation, with Claude's text quoted below room for your own words.
 
 ## Build and run
 
-Requires macOS 15, the Xcode command-line tools, and `claude`.
+Requires macOS 15, the Xcode command-line tools, and `claude`; herdr is optional.
 
 ```
 scripts/make-signing-identity.sh   # once, so the keychain keeps trusting the app after rebuilds
@@ -35,7 +34,7 @@ open build/PRPro.app
 
 ```
 build/PRPro.app/Contents/MacOS/PRPro --list
-build/PRPro.app/Contents/MacOS/PRPro --review owner/repo#123 --model sonnet
+build/PRPro.app/Contents/MacOS/PRPro --review owner/repo#123 --level medium
 ```
 
 `--review` prints the draft and the payload it would post. It never posts.

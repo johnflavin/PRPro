@@ -9,8 +9,6 @@ struct SettingsView: View {
                 .tabItem { Label("GitHub", systemImage: "person.badge.key") }
             ReviewSettings()
                 .tabItem { Label("Reviews", systemImage: "checklist") }
-            PresetSettings()
-                .tabItem { Label("Presets", systemImage: "text.alignleft") }
             LocalSettings()
                 .tabItem { Label("Local Setup", systemImage: "desktopcomputer") }
         }
@@ -50,102 +48,6 @@ private struct GeneralSettings: View {
     }
 }
 
-private struct PresetSettings: View {
-    @State private var kind = PresetKind.scope
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Picker("Kind", selection: $kind) {
-                ForEach(PresetKind.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .padding(12)
-            Divider()
-            PresetEditor(kind: kind).id(kind)
-        }
-    }
-}
-
-private struct PresetEditor: View {
-    let kind: PresetKind
-    @Environment(AppModel.self) private var model
-    @State private var selection: String?
-
-    var body: some View {
-        HStack(spacing: 0) {
-            List(selection: $selection) {
-                Section("Built in") {
-                    ForEach(model.presets(kind).filter(\.builtIn)) { row($0) }
-                }
-                let mine = model.presets(kind).filter { !$0.builtIn }
-                if !mine.isEmpty {
-                    Section("Yours") {
-                        ForEach(mine) { row($0) }
-                    }
-                }
-            }
-            .frame(width: 210)
-            Divider()
-            detail
-        }
-        .onAppear { if selection == nil { selection = model.defaultPresetID(kind) } }
-    }
-
-    private func row(_ preset: Preset) -> some View {
-        HStack {
-            Text(preset.name)
-            Spacer()
-            if model.defaultPresetID(kind) == preset.id {
-                Text("Default").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .tag(preset.id)
-    }
-
-    @ViewBuilder
-    private var detail: some View {
-        if let id = selection, let preset = model.allPresets.first(where: { $0.id == id }) {
-            VStack(alignment: .leading, spacing: 10) {
-                if let binding = model.presetBinding(id) {
-                    TextField("Name", text: binding.name)
-                        .font(.headline)
-                    TextEditor(text: binding.text)
-                        .editorChrome()
-                } else {
-                    Text(preset.name).font(.headline)
-                    ScrollView {
-                        Text(preset.text)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
-                    Text("Built-in presets can't be edited. Duplicate one to make your own version.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Duplicate") { selection = model.duplicatePreset(preset) }
-                    if !preset.builtIn {
-                        Button("Delete", role: .destructive) {
-                            model.deletePreset(id)
-                            selection = model.defaultPresetID(kind)
-                        }
-                    }
-                    Spacer()
-                    Button("Use by Default") { model.setDefaultPreset(id, kind) }
-                        .disabled(model.defaultPresetID(kind) == id)
-                }
-            }
-            .padding(16)
-        } else {
-            ContentUnavailableView("Select a preset", systemImage: "text.alignleft")
-        }
-    }
-}
-
 private struct LocalSettings: View {
     @Environment(AppModel.self) private var model
 
@@ -155,10 +57,12 @@ private struct LocalSettings: View {
             Section {
                 TextField("claude", text: $model.settings.claudePath,
                           prompt: Text(Tools.locate("claude") ?? "Not found"))
+                TextField("herdr", text: $model.settings.herdrPath,
+                          prompt: Text(Tools.locate("herdr") ?? "Not found"))
             } header: {
                 Text("Command-line tools")
             } footer: {
-                Text("Reviews run `claude -p` with your normal Claude login, so they use your subscription rather than API billing. The agent can read only the pull request's checkout and the context files PRPro writes for it.")
+                Text("Reviews you start run Claude in a herdr tab at the repository, or the pull request branch's worktree if it has one. Automatic reviews, and reviews when herdr isn't running, run `claude -p` in the background in a temporary checkout, where Claude can only read. Both use your normal Claude login.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

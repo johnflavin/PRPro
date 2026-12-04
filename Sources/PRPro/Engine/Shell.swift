@@ -72,8 +72,8 @@ enum Shell {
 
     /// Runs a command, passing each line of stdout to `onLine` as it arrives.
     static func stream(_ executable: String, _ arguments: [String], cwd: String?, timeout: TimeInterval?,
-                       onLine: @escaping (String) -> Void) async throws -> ShellResult {
-        let process = makeProcess(executable, arguments, cwd: cwd, env: [:])
+                       env: [String: String] = [:], onLine: @escaping (String) -> Void) async throws -> ShellResult {
+        let process = makeProcess(executable, arguments, cwd: cwd, env: env)
         let stdout = Pipe(), stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr

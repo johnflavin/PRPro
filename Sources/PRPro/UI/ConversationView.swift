@@ -1,29 +1,46 @@
 import SwiftUI
 import WebKit
 
-/// The pull request's description, comments, reviews and events, with its details alongside.
+/// The pull request's description, comments, reviews and events, then Claude's review, in one scrolling column.
 struct ConversationView: View {
     let item: TrackedPR
     @Environment(AppModel.self) private var model
+    @State private var pageHeight: CGFloat = 0
 
     var body: some View {
         let conversation = model.conversations[item.id]
-        ZStack {
-            if let conversation {
-                ConversationWebView(html: ConversationHTML(item: item, conversation: conversation, viewer: model.viewer).document)
-            } else if let error = model.conversationErrors[item.id] {
-                ContentUnavailableView {
-                    Label("Couldn't Load the Conversation", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { model.loadConversation(item.id) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let conversation {
+                        ConversationWebView(html: ConversationHTML(item: item, conversation: conversation, viewer: model.viewer).document,
+                                            height: $pageHeight)
+                            .frame(height: max(pageHeight, 1))
+                    } else if let error = model.conversationErrors[item.id] {
+                        ContentUnavailableView {
+                            Label("Couldn't Load the Conversation", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(error)
+                        } actions: {
+                            Button("Try Again") { model.loadConversation(item.id) }
+                        }
+                        .padding(.vertical, 40)
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    }
+                    ReviewCard(item: item)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 24)
+                        .id(Self.cardID)
                 }
-            } else {
-                ProgressView()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: model.draftScrollRequest) {
+                withAnimation { proxy.scrollTo(Self.cardID, anchor: .top) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
             if conversation != nil, let error = model.conversationErrors[item.id] {
                 Banner(icon: "exclamationmark.triangle.fill", text: "Couldn't refresh: \(error)") {
@@ -33,53 +50,88 @@ struct ConversationView: View {
             }
         }
     }
+
+    static let cardID = "review-card"
 }
 
-/// A web view that fills the space it's given, rather than asking for room for the whole page.
-private final class FillingWebView: WKWebView {
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+/// A web view that never scrolls itself, so the scroll view around it keeps working.
+private final class PageWebView: WKWebView {
+    var onWidthChange: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override func scrollWheel(with event: NSEvent) {
+        nextResponder?.scrollWheel(with: event)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if abs(newSize.width - lastWidth) > 0.5 {
+            lastWidth = newSize.width
+            onWidthChange?()
+        }
+    }
 }
 
-/// A web view that keeps its scroll position when its HTML changes.
+/// The conversation page at its full height, which it reports as it changes.
 private struct ConversationWebView: NSViewRepresentable {
     let html: String
+    @Binding var height: CGFloat
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
 
-    func makeNSView(context: Context) -> FillingWebView {
+    func makeNSView(context: Context) -> PageWebView {
         let configuration = WKWebViewConfiguration()
         // The HTML comes from GitHub; the app's own scripts still run.
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        let view = FillingWebView(frame: .zero, configuration: configuration)
+        let coordinator = context.coordinator
+        // Reports the height whenever it changes, as when images load or a thread is opened.
+        let script = WKUserScript(source: """
+            new ResizeObserver(() => webkit.messageHandlers.height.postMessage(document.documentElement.scrollHeight))
+                .observe(document.body);
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+        configuration.userContentController.addUserScript(script)
+        configuration.userContentController.add(coordinator, contentWorld: .defaultClient, name: "height")
+        let view = PageWebView(frame: .zero, configuration: configuration)
         view.setValue(false, forKey: "drawsBackground")
-        view.navigationDelegate = context.coordinator
+        view.navigationDelegate = coordinator
+        view.onWidthChange = { [weak view] in
+            if let view { coordinator.measure(view) }
+        }
         return view
     }
 
-    func updateNSView(_ view: FillingWebView, context: Context) {
+    func updateNSView(_ view: PageWebView, context: Context) {
         let coordinator = context.coordinator
+        coordinator.height = $height
         guard coordinator.loadedHTML != html else { return }
-        let first = coordinator.loadedHTML == nil
         coordinator.loadedHTML = html
-        if first {
-            view.loadHTMLString(html, baseURL: URL(string: "https://github.com/"))
-            return
-        }
-        view.evaluateJavaScript("window.scrollY") { result, _ in
-            coordinator.restoreY = result as? Double
-            view.loadHTMLString(html, baseURL: URL(string: "https://github.com/"))
-        }
+        view.loadHTMLString(html, baseURL: URL(string: "https://github.com/"))
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var height: Binding<CGFloat>
         var loadedHTML: String?
-        var restoreY: Double?
+
+        init(height: Binding<CGFloat>) { self.height = height }
+
+        func measure(_ view: WKWebView) {
+            view.evaluateJavaScript("document.documentElement.scrollHeight") { [weak self] result, _ in
+                if let value = result as? Double { self?.set(value) }
+            }
+        }
+
+        private func set(_ value: Double) {
+            let measured = CGFloat(value.rounded(.up))
+            if abs(height.wrappedValue - measured) > 0.5 { height.wrappedValue = measured }
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let value = message.body as? Double { set(value) } else if let value = message.body as? Int { set(Double(value)) }
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let y = restoreY else { return }
-            restoreY = nil
-            webView.evaluateJavaScript("window.scrollTo(0, \(y))")
+            measure(webView)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -258,10 +310,10 @@ struct ConversationHTML {
     private static let css = """
         :root { --card: rgba(127,127,127,0.06); --header: rgba(127,127,127,0.09); --good: #1a7f37; --bad: #cf222e; --warn: #9a6700; }
         @media (prefers-color-scheme: dark) { :root { --good: #3fb950; --bad: #f85149; --warn: #d29922; } }
-        html, body { overflow-y: auto; overflow-x: hidden; }
+        html, body { overflow: hidden; }
         .body { overflow-wrap: anywhere; } .body pre { overflow-x: auto; white-space: pre-wrap; } .body table { display: block; overflow-x: auto; }
         .card > header { flex-wrap: wrap; }
-        main { display: block; padding: 16px 20px 48px; }
+        main { display: block; padding: 16px 20px 4px; }
         .muted { color: var(--muted); } .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
         a.muted:hover { color: var(--link); }
         .item { margin: 0 0 16px; }

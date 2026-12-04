@@ -158,6 +158,8 @@ struct TrackedPR: Codable, Identifiable, Sendable {
 /// A list of pull requests in the sidebar.
 enum Mailbox: Hashable, Sendable {
     case watching, other, ignored, archive, all
+    /// Pull requests with a review by Claude that's running, waiting for the user, or ready to post.
+    case claudeReviews
     case repo(String)
 
     static let fixed: [Mailbox] = [.watching, .other, .ignored, .archive, .all]
@@ -175,6 +177,7 @@ enum Mailbox: Hashable, Sendable {
         case .ignored: "Ignored"
         case .archive: "Archive"
         case .all: "All"
+        case .claudeReviews: "Claude Reviews"
         case .repo(let slug): slug
         }
     }
@@ -186,6 +189,7 @@ enum Mailbox: Hashable, Sendable {
         case .ignored: "eye.slash"
         case .archive: "archivebox"
         case .all: "square.stack.3d.up"
+        case .claudeReviews: "sparkles"
         case .repo: "book.closed"
         }
     }
@@ -197,6 +201,7 @@ enum Mailbox: Hashable, Sendable {
         case .ignored: item.isOpen && item.attention == .ignored
         case .archive: !item.isOpen
         case .all: true
+        case .claudeReviews: false
         case .repo(let slug): item.pr.key.slug.caseInsensitiveCompare(slug) == .orderedSame
         }
     }
@@ -211,7 +216,7 @@ enum Mailbox: Hashable, Sendable {
     init?(rawValue: String) {
         if rawValue.hasPrefix("repo:") {
             self = .repo(String(rawValue.dropFirst(5)))
-        } else if let box = Mailbox.fixed.first(where: { $0.rawValue == rawValue }) {
+        } else if let box = (Mailbox.fixed + [.claudeReviews]).first(where: { $0.rawValue == rawValue }) {
             self = box
         } else {
             return nil

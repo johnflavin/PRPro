@@ -6,10 +6,6 @@ struct RepoEntry: Identifiable, Hashable {
     var id: String { slug }
 }
 
-enum DetailTab: String {
-    case conversation, review
-}
-
 /// Lists kept by earlier versions, brought into the tracked pull requests by the first check.
 private struct LegacyLists {
     var ignored: Set<String> = []
@@ -33,9 +29,6 @@ private struct LegacyLists {
 final class AppModel {
     var settings: AppSettings {
         didSet { if settings != oldValue { settingsChanged(from: oldValue) } }
-    }
-    var userPresets: [Preset] {
-        didSet { Store.save(userPresets, "presets.json") }
     }
     /// Newest first.
     var reviews: [Review] {
@@ -82,19 +75,23 @@ final class AppModel {
             }
         }
     }
-    var detailTab: DetailTab = .conversation
     var repos: [RepoEntry] = []
-    /// Reviews with a discussion reply in progress.
-    var discussing: Set<UUID> = []
+    /// The pull request showing the Review with Options card.
+    var optionsFor: String?
+    /// Asks the detail view to scroll to the review card; changes with each request.
+    var draftScrollRequest = UUID()
+    /// Reviews whose herdr tab is being opened for a discussion.
+    var openingHerdr: Set<UUID> = []
 
     let locator = RepoLocator()
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var watchTask: Task<Void, Never>?
-    /// The draft.json contents last written or read for each review, to tell outside edits from our own.
+    @ObservationIgnored private var followTask: Task<Void, Never>?
+    /// The draft file last read for each review, to tell when Claude submits a new one.
     @ObservationIgnored private var draftFiles: [UUID: Data] = [:]
     @ObservationIgnored private var credentials: GitHubCredentials?
+    @ObservationIgnored private var diffIndexes: [String: DiffIndex] = [:]
     @ObservationIgnored private var renderedMarkdown: [String: String] = [:]
     /// The selected pull request, when I marked it unread while viewing it.
     @ObservationIgnored private var keptUnread: String?
@@ -110,7 +107,6 @@ final class AppModel {
 
     init() {
         settings = AppSettings.load()
-        userPresets = Store.load("presets.json", default: [Preset]())
         reviews = Store.load("reviews.json", default: [Review]())
         hasChecked = FileManager.default.fileExists(atPath: Store.url("tracked.json").path)
         let file = Store.load("tracked.json", default: TrackedFile())
@@ -134,9 +130,12 @@ final class AppModel {
         applyAppearance()
         DebugHooks.install(model: self)
         startPolling()
-        importChangedDraftFiles()
-        writeDraftFiles()
-        watchDraftFiles()
+        do {
+            try ReviewPlugin.install()
+        } catch {
+            NSLog("Couldn't write the review plugin: \(error)")
+        }
+        followReviews()
         if let selection { loadConversation(selection) }
     }
 
@@ -144,7 +143,10 @@ final class AppModel {
 
     /// The pull requests in a mailbox, most recently active first.
     func items(in mailbox: Mailbox) -> [TrackedPR] {
-        tracked.values.filter { mailbox.contains($0) }.sorted { $0.lastActivityAt > $1.lastActivityAt }
+        let items = mailbox == .claudeReviews
+            ? tracked.values.filter { activeReview($0.id) != nil }
+            : tracked.values.filter { mailbox.contains($0) }
+        return items.sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 
     /// The pull requests shown in the list, in order: those in the mailbox that pass the filter and search.
@@ -163,13 +165,24 @@ final class AppModel {
     }
 
     func unreadCount(_ mailbox: Mailbox) -> Int {
-        tracked.values.filter { $0.unread && mailbox.contains($0) }.count
+        if mailbox == .claudeReviews { return items(in: mailbox).count }
+        return tracked.values.filter { $0.unread && mailbox.contains($0) }.count
     }
 
     /// The latest review of the pull request made here.
     func latestReview(_ id: String) -> Review? { reviews.first { $0.pr.id == id } }
 
     func review(_ id: UUID) -> Review? { reviews.first { $0.id == id } }
+
+    /// The lines of the review's diff, for showing where comments go.
+    func diffIndex(for review: Review) -> DiffIndex? {
+        guard let path = review.workspace?.rawDiffPath else { return nil }
+        if let index = diffIndexes[path] { return index }
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let index = DiffIndex(path: path)
+        diffIndexes[path] = index
+        return index
+    }
 
     func binding(for id: UUID) -> Binding<Review>? {
         guard let current = review(id) else { return nil }
@@ -254,57 +267,6 @@ final class AppModel {
             case .reviewed: .other
             }
         }.max() ?? .other
-    }
-
-    // MARK: - Presets
-
-    var allPresets: [Preset] { Presets.builtIn + userPresets }
-
-    func presets(_ kind: PresetKind) -> [Preset] { allPresets.filter { $0.kind == kind } }
-
-    func preset(_ id: String, _ kind: PresetKind) -> Preset {
-        allPresets.first { $0.id == id && $0.kind == kind } ?? presets(kind)[0]
-    }
-
-    func defaultPresetID(_ kind: PresetKind) -> String {
-        let policy = settings.policy(for: "")
-        return kind == .scope ? policy[\.scopePresetID] : policy[\.voicePresetID]
-    }
-
-    func setDefaultPreset(_ id: String, _ kind: PresetKind) {
-        if kind == .scope { settings.reviewDefaults.scopePresetID = id } else { settings.reviewDefaults.voicePresetID = id }
-    }
-
-    /// Copies any preset, built-in or not, into a new editable one and returns its ID.
-    func duplicatePreset(_ preset: Preset) -> String {
-        let copy = Preset(id: "user." + UUID().uuidString, kind: preset.kind, name: "\(preset.name) copy", text: preset.text)
-        userPresets.append(copy)
-        return copy.id
-    }
-
-    func deletePreset(_ id: String) {
-        userPresets.removeAll { $0.id == id }
-        var updated = settings
-        // All repositories fall back to the built-in presets; organizations and repositories inherit instead.
-        func clear(_ policy: inout ReviewPolicy, useBuiltIn: Bool) {
-            if policy.scopePresetID == id { policy.scopePresetID = useBuiltIn ? Presets.defaultScopeID : nil }
-            if policy.voicePresetID == id { policy.voicePresetID = useBuiltIn ? Presets.defaultVoiceID : nil }
-        }
-        clear(&updated.reviewDefaults, useBuiltIn: true)
-        for key in updated.orgs.keys { clear(&updated.orgs[key]!, useBuiltIn: false) }
-        for key in updated.repos.keys { clear(&updated.repos[key]!, useBuiltIn: false) }
-        settings = updated
-    }
-
-    func presetBinding(_ id: String) -> Binding<Preset>? {
-        guard let current = userPresets.first(where: { $0.id == id }) else { return nil }
-        return Binding(
-            get: { [weak self] in self?.userPresets.first { $0.id == id } ?? current },
-            set: { [weak self] new in
-                guard let self, let i = self.userPresets.firstIndex(where: { $0.id == id }) else { return }
-                self.userPresets[i] = new
-            }
-        )
     }
 
     // MARK: - Checking GitHub
@@ -719,23 +681,85 @@ final class AppModel {
         settings.policy(for: pr.key.slug).options(automatic: automatic)
     }
 
-    func startReview(_ pr: PullRequest, options: ReviewOptions, extra: String = "", automatic: Bool = false) {
-        for review in reviews where review.pr.key == pr.key && review.status == .drafted {
+    /// The review shown at the end of the pull request's conversation: one being set up, running, drafted, or
+    /// pending on GitHub, or one that failed.
+    func activeReview(_ id: String) -> Review? {
+        guard let review = latestReview(id) else { return nil }
+        switch review.status {
+        case .queued, .preparing, .running, .drafted, .posting, .pending, .failed: return review
+        case .posted, .dismissed: return nil
+        }
+    }
+
+    func canStartReview(_ item: TrackedPR?) -> Bool {
+        guard let item, item.isOpen else { return false }
+        return !(latestReview(item.id)?.status.isActive ?? false)
+    }
+
+    /// Starts a review with the settings for its repository, in herdr when it's running.
+    func quickReview(_ item: TrackedPR) {
+        guard canStartReview(item) else { return }
+        optionsFor = nil
+        startReview(item.pr, options: reviewOptions(for: item.pr))
+        draftScrollRequest = UUID()
+    }
+
+    func showReviewOptions(_ item: TrackedPR) {
+        guard canStartReview(item) else { return }
+        optionsFor = item.id
+        draftScrollRequest = UUID()
+    }
+
+    /// Starts a review. Without a command, Claude runs `/prpro:review` at the options' level and focus. Reviews the user
+    /// starts run in herdr unless told otherwise; automatic ones run in the background.
+    func startReview(_ pr: PullRequest, options: ReviewOptions, command: String? = nil, place: ReviewPlace? = nil,
+                     automatic: Bool = false) {
+        for review in reviews where review.pr.key == pr.key && [.drafted, .failed].contains(review.status) {
             dismiss(review.id)
         }
-        reviews.insert(Review(pr: pr, options: options, extra: extra, automatic: automatic), at: 0)
-        pump()
-    }
-
-    func cancel(_ id: UUID) {
-        if let task = tasks[id] {
-            task.cancel()
+        let command = command ?? ReviewPlugin.command(level: options.effort, number: pr.key.number, focus: options.focus)
+        let review = Review(pr: pr, options: options, command: command, place: place ?? (automatic ? .background : .herdr),
+                            automatic: automatic)
+        reviews.insert(review, at: 0)
+        if review.runsIn == .herdr {
+            launch(review.id)
         } else {
-            update(id) { if $0.status == .queued { $0.status = .failed; $0.error = "Cancelled." } }
+            pump()
         }
     }
 
+    /// Starts the review over, the same way.
+    func reviewAgain(_ id: UUID) {
+        guard let review = review(id), let item = tracked[review.pr.id], item.isOpen else { return }
+        var options = reviewOptions(for: item.pr, automatic: review.automatic)
+        options.effort = review.effort
+        startReview(item.pr, options: options, command: review.command, place: review.place)
+        draftScrollRequest = UUID()
+    }
+
+    /// Stops a review that's running. A review in herdr loses its tab.
+    func cancel(_ id: UUID) {
+        guard let review = review(id) else { return }
+        if let tab = review.herdr, review.status == .running, let herdr = Herdr.locate(settings) {
+            Task { await herdr.closeTab(tab.tabID) }
+            update(id) {
+                $0.herdr = nil
+                $0.agentStatus = nil
+                $0.status = .failed
+                $0.error = "You stopped it."
+            }
+            cleanupWorkspace(id)
+        } else if let task = tasks[id] {
+            task.cancel()
+        } else {
+            update(id) { if $0.status == .queued { $0.status = .failed; $0.error = "You stopped it." } }
+        }
+    }
+
+    /// Discards the review, closing its herdr tab.
     func dismiss(_ id: UUID) {
+        if let task = tasks[id] { task.cancel() }
+        closeHerdrTab(id)
         update(id) { $0.status = .dismissed }
         cleanupWorkspace(id)
     }
@@ -758,12 +782,14 @@ final class AppModel {
                     $0.postedEvent = event
                     $0.postedNote = outcome.note
                 }
+                closeHerdrTab(id)
                 cleanupWorkspace(id)
                 if notify && settings.notify {
                     let how = event.map { "Posted (\($0.label.lowercased()))" } ?? "Sent as a pending review"
                     Notifier.post(title: how, body: "\(review.pr.key.id): \(review.pr.title)")
                 }
                 await poll()
+                loadConversation(review.pr.id)
             } catch {
                 update(id) { $0.status = .drafted; $0.error = "Couldn't post: \(error.localizedDescription)" }
                 if notify && settings.notify {
@@ -773,59 +799,160 @@ final class AppModel {
         }
     }
 
-    private func pump() {
-        var free = settings.maxConcurrent - reviews.filter { $0.status == .preparing || $0.status == .running }.count
-        for review in reviews.reversed() where review.status == .queued && free > 0 {
-            free -= 1
-            let id = review.id
-            update(id) { $0.status = .preparing; $0.startedAt = Date() }
-            tasks[id] = Task { await self.execute(id) }
+    func showInHerdr(_ id: UUID) {
+        guard let tab = review(id)?.herdr, let herdr = Herdr.locate(settings) else { return }
+        Task { await herdr.show(tab) }
+    }
+
+    /// Continues a background review's Claude session in a herdr tab, where Claude can revise the draft.
+    func discussInHerdr(_ id: UUID) {
+        guard let review = review(id), review.herdr == nil, let workspace = review.workspace, workspace.hasWorktree != false,
+              let session = review.sessionID, !openingHerdr.contains(id) else { return }
+        guard let herdr = Herdr.locate(settings) else {
+            update(id) { $0.error = "Couldn't find herdr. Set its path in Settings → Local Setup." }
+            return
+        }
+        openingHerdr.insert(id)
+        Task {
+            defer { openingHerdr.remove(id) }
+            do {
+                let tab = try await Pipeline.discussInHerdr(review, workspace: workspace, sessionID: session, herdr: herdr)
+                update(id) { $0.herdr = tab; $0.place = .herdr; $0.error = nil }
+                await herdr.show(tab)
+            } catch {
+                update(id) { $0.error = "Couldn't open a herdr tab: \(error.localizedDescription)" }
+            }
         }
     }
 
+    func undoRevision(_ id: UUID) {
+        update(id) {
+            guard let previous = $0.undoDraft else { return }
+            $0.restore(previous)
+            $0.undoDraft = nil
+            $0.revisionNote = nil
+        }
+    }
+
+    func dismissRevisionNote(_ id: UUID) {
+        update(id) { $0.revisionNote = nil }
+    }
+
+    /// Keeps the user's edited draft over the one Claude sent since.
+    func keepMine(_ id: UUID) {
+        update(id) {
+            $0.claudeDraft = $0.incomingDraft ?? $0.claudeDraft
+            $0.incomingDraft = nil
+        }
+    }
+
+    /// Replaces the user's edits with the draft Claude sent since. The user's own words stay.
+    func useClaudes(_ id: UUID) {
+        guard let review = review(id), let incoming = review.incomingDraft else { return }
+        let index = DiffIndex(path: review.workspace?.rawDiffPath ?? "")
+        update(id) {
+            let before = $0.snapshot
+            $0.claudeDraft = nil
+            $0.take(incoming, index: index)
+            $0.undoDraft = before
+            $0.revisionNote = "Replaced your changes to Claude's text"
+        }
+    }
+
+    private func pump() {
+        let running = reviews.filter { $0.runsIn == .background && ($0.status == .preparing || $0.status == .running) }
+        var free = settings.maxConcurrent - running.count
+        for review in reviews.reversed() where review.runsIn == .background && review.status == .queued && free > 0 {
+            free -= 1
+            launch(review.id)
+        }
+    }
+
+    private func launch(_ id: UUID) {
+        update(id) { $0.status = .preparing; $0.startedAt = Date() }
+        tasks[id] = Task { await self.execute(id) }
+    }
+
     private func execute(_ id: UUID) async {
-        guard let review = review(id) else { return }
-        let limits = limits(for: review)
-        let options = Pipeline.Options(settings: settings, model: review.model, effort: review.effort,
-                                       budgetUSD: limits.budget, timeoutMinutes: limits.minutes,
-                                       scope: preset(review.scopePresetID, .scope).text,
-                                       voice: preset(review.voicePresetID, .voice).text,
-                                       extra: review.extraInstructions)
+        guard var review = review(id) else { return }
+        let settings = settings
+        let log: @Sendable (LogEntry) -> Void = { [weak self] entry in
+            Task { @MainActor in self?.appendLog(entry, to: id) }
+        }
         do {
-            let result = try await Pipeline.run(
-                key: review.pr.key, options: options, locator: locator,
-                onStage: { [weak self] stage in
-                    Task { @MainActor in self?.update(id) { if $0.status.isActive { $0.status = stage } } }
-                },
-                log: { [weak self] entry in
-                    Task { @MainActor in self?.appendLog(entry, to: id) }
-                })
-            update(id) {
-                $0.apply(result)
-                $0.status = .drafted
-                $0.finishedAt = Date()
-            }
-            switch review.completion ?? .keep {
-            case .keep:
-                if settings.notify {
-                    Notifier.post(title: "Review ready", body: "\(result.pr.key.id): \(result.pr.title)")
+            var herdr: Herdr?
+            if review.runsIn == .herdr {
+                let found = Herdr.locate(settings)
+                if let found, await found.isRunning() {
+                    herdr = found
+                } else {
+                    log(.info(found == nil ? "Couldn't find herdr, so the review runs in the background."
+                                           : "herdr isn't running, so the review runs in the background."))
+                    update(id) { $0.place = .background }
                 }
-            case .pending:
-                post(id, event: nil, notify: true)
-            case .submit:
-                let rules = review.verdict ?? settings.policy(for: review.pr.key.slug).verdict
-                post(id, event: rules.event(comments: result.output.comments, recommended: result.output.event), notify: true)
+            }
+            let prepared = try await Pipeline.prepare(key: review.pr.key, settings: settings, locator: locator,
+                                                      worktree: herdr == nil, log: log)
+            update(id) {
+                $0.pr = prepared.pr
+                $0.workspace = prepared.workspace
+                $0.status = .running
+            }
+            try Task.checkCancellation()
+            review = self.review(id) ?? review
+            if let herdr {
+                let started = try await Pipeline.startInHerdr(review, workspace: prepared.workspace, herdr: herdr, log: log)
+                update(id) {
+                    $0.herdr = started.tab
+                    $0.sessionID = started.sessionID
+                    $0.agentStatus = started.prompted ? "working" : "blocked"
+                    $0.commandPending = started.prompted ? nil : true
+                }
+                if self.review(id)?.status != .running { closeHerdrTab(id) }
+            } else {
+                let limits = limits(for: review)
+                let claude = ClaudeOptions(path: try Pipeline.claudePath(settings), maxBudgetUSD: limits.budget,
+                                           timeoutMinutes: limits.minutes)
+                let outcome = try await ReviewRunner.run(review, workspace: prepared.workspace, claude: claude, log: log)
+                update(id) {
+                    $0.sessionID = outcome.sessionID
+                    $0.costUSD = outcome.costUSD
+                }
+                importDraft(id)
+                finishBackground(id)
             }
         } catch {
             let cancelled = Task.isCancelled || error is CancellationError
             update(id) {
+                if $0.claudeDraft != nil, !cancelled {
+                    $0.log.append(.error(error.localizedDescription))
+                    return
+                }
+                guard $0.status != .dismissed else { return }
                 $0.status = .failed
                 $0.finishedAt = Date()
-                $0.error = cancelled ? "Cancelled." : error.localizedDescription
+                $0.error = cancelled ? "You stopped it." : error.localizedDescription
             }
+            if self.review(id)?.status != .drafted { cleanupWorkspace(id) }
         }
         tasks[id] = nil
         pump()
+    }
+
+    /// Posts an automatic review if its settings say to.
+    private func finishBackground(_ id: UUID) {
+        guard let review = review(id), review.status == .drafted else { return }
+        switch review.completion ?? .keep {
+        case .keep:
+            if settings.notify {
+                Notifier.post(title: "Review ready", body: "\(review.pr.key.id): \(review.pr.title)")
+            }
+        case .pending:
+            post(id, event: nil, notify: true)
+        case .submit:
+            let rules = review.verdict ?? settings.policy(for: review.pr.key.slug).verdict
+            post(id, event: rules.event(comments: review.comments, recommended: review.event), notify: true)
+        }
     }
 
     /// The review's cost and time limits; zero means none.
@@ -834,113 +961,86 @@ final class AppModel {
         return ((review.budget ?? policy[\.budget]).effective, (review.timeLimit ?? policy[\.timeLimit]).effective)
     }
 
-    // MARK: - Markdown
-
-    /// HTML for Markdown as GitHub would render it in a comment on `repo`.
-    func renderMarkdown(_ text: String, repo: String) async throws -> String {
-        let key = repo + "\n" + text
-        if let html = renderedMarkdown[key] { return html }
-        let html = try await gitHub().renderMarkdown(text, repo: repo)
-        if renderedMarkdown.count > 300 { renderedMarkdown.removeAll() }
-        renderedMarkdown[key] = html
-        return html
-    }
-
-    // MARK: - Discussion
-
-    /// Sends a message about a draft to the review's Claude session. Claude may revise the draft in reply.
-    func discuss(_ id: UUID, message: String) {
-        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty, !discussing.contains(id), let review = review(id), review.status == .drafted,
-              let workspace = review.workspace, let session = review.sessionID else { return }
-        guard let claude = Tools.locate("claude", override: settings.claudePath) else {
-            update(id) { $0.conversation.append(ChatMessage(role: .error, text: "Couldn't find the claude CLI.")) }
-            return
-        }
-        let limits = limits(for: review)
-        let options = ClaudeOptions(path: claude, model: review.model, effort: review.effort,
-                                    maxBudgetUSD: limits.budget, timeoutMinutes: limits.minutes)
-        let draft = DraftFile(review: review)
-        update(id) { $0.conversation.append(ChatMessage(role: .user, text: message)) }
-        discussing.insert(id)
-        Task {
-            defer { discussing.remove(id) }
-            do {
-                let reply = try await Discussion.send(
-                    message: message, draft: draft, session: session, workspace: workspace, claude: options,
-                    log: { [weak self] entry in Task { @MainActor in self?.appendLog(entry, to: id) } })
-                let index = DiffIndex(path: workspace.rawDiffPath)
-                update(id) { review in
-                    review.sessionID = reply.sessionID ?? review.sessionID
-                    if let cost = reply.costUSD { review.costUSD = (review.costUSD ?? 0) + cost }
-                    review.conversation.append(ChatMessage(role: .assistant, text: reply.text))
-                    guard let revised = reply.revised, review.status == .drafted else { return }
-                    let before = DraftFile(review: review)
-                    revised.apply(to: &review, index: index)
-                    if let changes = DraftFile(review: review).changes(from: before) {
-                        review.previousDraft = before
-                        review.conversation.append(ChatMessage(role: .note, text: "Claude \(changes)."))
-                    }
-                }
-            } catch {
-                update(id) { $0.conversation.append(ChatMessage(role: .error, text: error.localizedDescription)) }
-            }
-        }
-    }
-
-    func undoDraftChange(_ id: UUID) {
-        guard let review = review(id), let previous = review.previousDraft, let workspace = review.workspace else { return }
-        let index = DiffIndex(path: workspace.rawDiffPath)
-        update(id) {
-            previous.apply(to: &$0, index: index)
-            $0.previousDraft = nil
-            $0.conversation.append(ChatMessage(role: .note, text: "Undid the last change to the draft."))
-        }
-    }
-
-    func terminalCommand(for id: UUID) -> String? {
-        guard let review = review(id), let workspace = review.workspace, let session = review.sessionID else { return nil }
-        writeDraftFiles()
-        return Discussion.terminalCommand(workspace: workspace, session: session)
-    }
-
-    /// Picks up edits made to a draft's draft.json outside the app, for example by Claude in a terminal.
-    private func watchDraftFiles() {
-        watchTask = Task { [weak self] in
+    /// Picks up drafts Claude submits and follows reviews running in herdr.
+    private func followReviews() {
+        followTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                self?.importChangedDraftFiles()
+                guard let self else { return }
+                for review in self.reviews where review.workspace != nil && [.running, .drafted].contains(review.status) {
+                    self.importDraft(review.id)
+                }
+                await self.followHerdr()
             }
         }
     }
 
-    private func importChangedDraftFiles() {
-        for review in reviews where review.status == .drafted {
-            guard let workspace = review.workspace,
-                  let data = FileManager.default.contents(atPath: workspace.draftPath),
-                  data != draftFiles[review.id],
-                  let file = try? JSONDecoder().decode(DraftFile.self, from: data) else { continue }
-            draftFiles[review.id] = data
-            let current = DraftFile(review: review)
-            guard let changes = file.changes(from: current) else { continue }
-            let index = DiffIndex(path: workspace.rawDiffPath)
+    /// Reads the draft Claude last submitted for the review, if it's new.
+    private func importDraft(_ id: UUID) {
+        guard let review = review(id), let workspace = review.workspace,
+              let data = FileManager.default.contents(atPath: workspace.claudeDraftPath), data != draftFiles[id] else { return }
+        draftFiles[id] = data
+        guard let draft = try? JSONDecoder().decode(ClaudeDraft.self, from: data),
+              draft != review.claudeDraft, draft != review.incomingDraft else { return }
+        let index = DiffIndex(path: workspace.rawDiffPath)
+        let first = review.claudeDraft == nil && review.comments.isEmpty && review.summary.isEmpty
+        update(id) {
+            if first {
+                $0.take(draft, index: index)
+                $0.status = .drafted
+                $0.finishedAt = Date()
+            } else if $0.changedClaudeText {
+                $0.incomingDraft = draft
+            } else {
+                let before = $0.snapshot
+                if let changes = $0.take(draft, index: index) {
+                    $0.undoDraft = before
+                    $0.revisionNote = changes
+                }
+            }
+        }
+        if first, review.runsIn == .herdr, settings.notify, !NSApp.isActive {
+            Notifier.post(title: "Claude's draft is ready", body: "\(review.pr.key.id): \(review.pr.title)")
+        }
+    }
+
+    private func followHerdr() async {
+        let followed = reviews.filter { $0.herdr != nil && [.running, .drafted, .posting].contains($0.status) }
+        guard !followed.isEmpty, let herdr = Herdr.locate(settings), let agents = try? await herdr.agents() else { return }
+        for review in followed {
+            guard let tab = review.herdr else { continue }
+            if let agent = agents[tab.paneID] {
+                if review.agentStatus != agent.status { update(review.id) { $0.agentStatus = agent.status } }
+                if review.commandPending == true, agent.status == "idle" || agent.status == "done", let command = review.command {
+                    update(review.id) { $0.commandPending = nil }
+                    do {
+                        try await herdr.prompt(tab.paneID, command)
+                        appendLog(.info("Started Claude with \(command)."), to: review.id)
+                    } catch {
+                        appendLog(.error("Couldn't give Claude the command: \(error.localizedDescription)"), to: review.id)
+                    }
+                }
+                continue
+            }
+            let tabOpen = await herdr.tabExists(tab.tabID)
             update(review.id) {
-                $0.previousDraft = current
-                file.apply(to: &$0, index: index)
-                $0.conversation.append(ChatMessage(role: .note, text: "draft.json was edited: \(changes)."))
+                guard $0.herdr == tab else { return }
+                $0.agentStatus = nil
+                if tabOpen == false { $0.herdr = nil }
+                guard $0.status == .running else { return }
+                $0.status = .failed
+                $0.finishedAt = Date()
+                $0.error = tabOpen == false ? "Its herdr tab closed before Claude gave PRPro a draft."
+                                            : "Claude stopped before giving PRPro a draft."
             }
         }
     }
 
-    private func writeDraftFiles() {
-        for review in reviews where review.status == .drafted {
-            guard let workspace = review.workspace else { continue }
-            let data = DraftFile(review: review).encoded
-            guard data != draftFiles[review.id] else { continue }
-            if (try? data.write(to: URL(fileURLWithPath: workspace.draftPath), options: .atomic)) != nil {
-                draftFiles[review.id] = data
-            }
-        }
+    private func closeHerdrTab(_ id: UUID) {
+        guard let tab = review(id)?.herdr else { return }
+        update(id) { $0.herdr = nil; $0.agentStatus = nil }
+        guard let herdr = Herdr.locate(settings) else { return }
+        Task { await herdr.closeTab(tab.tabID) }
     }
 
     func update(_ id: UUID, _ change: (inout Review) -> Void) {
@@ -958,16 +1058,20 @@ final class AppModel {
     private func cleanupWorkspace(_ id: UUID) {
         guard let workspace = review(id)?.workspace else { return }
         update(id) { $0.workspace = nil }
+        draftFiles[id] = nil
         Task.detached { await WorkspaceBuilder.remove(workspace) }
     }
 
+    /// Reviews that were starting or running in the background when PRPro quit have stopped; those in herdr carry on.
     private func recoverAfterLaunch() {
         var keep = Set<String>()
         for i in reviews.indices {
             switch reviews[i].status {
+            case .running where reviews[i].herdr != nil:
+                break
             case .queued, .preparing, .running:
                 reviews[i].status = .failed
-                reviews[i].error = "Interrupted because PRPro quit."
+                reviews[i].error = "PRPro quit while it was running."
             case .posting:
                 reviews[i].status = .drafted
                 reviews[i].error = "Posting was interrupted. Check GitHub before posting again."
@@ -977,13 +1081,25 @@ final class AppModel {
             default:
                 break
             }
-            if reviews[i].status == .drafted, let workspace = reviews[i].workspace {
+            if [.drafted, .running].contains(reviews[i].status), let workspace = reviews[i].workspace {
                 keep.insert(workspace.runDir)
             } else {
                 reviews[i].workspace = nil
             }
         }
         Task.detached { await WorkspaceBuilder.cleanOrphans(keeping: keep) }
+    }
+
+    // MARK: - Markdown
+
+    /// HTML for Markdown as GitHub would render it in a comment on `repo`.
+    func renderMarkdown(_ text: String, repo: String) async throws -> String {
+        let key = repo + "\n" + text
+        if let html = renderedMarkdown[key] { return html }
+        let html = try await gitHub().renderMarkdown(text, repo: repo)
+        if renderedMarkdown.count > 300 { renderedMarkdown.removeAll() }
+        renderedMarkdown[key] = html
+        return html
     }
 
     // MARK: - Repositories
@@ -1027,7 +1143,6 @@ final class AppModel {
         saveTask?.cancel()
         Store.save(reviews, "reviews.json")
         Store.save(TrackedFile(viewer: viewer, checkedAt: lastPoll, prs: tracked.values.sorted { $0.id < $1.id }), "tracked.json")
-        writeDraftFiles()
     }
 
     private func applyAppearance() {

@@ -278,6 +278,10 @@ private struct MarkdownBlock {
         return blocks.map { block in
             var block = block
             while block.content.characters.last?.isNewline == true { block.content.characters.removeLast() }
+            for run in block.content.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                block.content[run.range].font = .callout.monospaced()
+                block.content[run.range].backgroundColor = Color.secondary.opacity(0.15)
+            }
             return block
         }
     }
@@ -338,6 +342,13 @@ private struct MarkdownBlock {
         .overlay(alignment: .leading) {
             if quoted { Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3) }
         }
-        .foregroundStyle(quoted ? .secondary : .primary)
+        .modifier(Muted(on: quoted))
+    }
+
+    private struct Muted: ViewModifier {
+        var on: Bool
+        func body(content: Content) -> some View {
+            if on { content.foregroundStyle(.secondary) } else { content }
+        }
     }
 }

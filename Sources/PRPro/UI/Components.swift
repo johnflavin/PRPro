@@ -59,10 +59,8 @@ struct SeverityBadge: View {
 
     private var color: Color {
         switch severity {
-        case .blocking: .red
         case .important: .orange
-        case .question: .purple
-        case .suggestion: .blue
+        case .preExisting: .blue
         case .nit: .gray
         }
     }

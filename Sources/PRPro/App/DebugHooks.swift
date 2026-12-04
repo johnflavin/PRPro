@@ -3,7 +3,8 @@ import WebKit
 
 /// Lets scripts drive the UI for testing. Only active when launched with PRPRO_DEBUG=1.
 /// Post the distributed notification "app.prpro.debug" with userInfo keys:
-/// "select" (a PR id), "mailbox", "settings" ("open"), "snapshot" (a PNG path; optional "window" title), and "post".
+/// "select" (a PR id), "mailbox", "settings" ("open"), "snapshot" (a PNG path; optional "window" title), "start",
+/// "submitDraft", and "post".
 @MainActor
 enum DebugHooks {
     static func install(model: AppModel) {
@@ -16,7 +17,6 @@ enum DebugHooks {
                 if let filter = info["filter"].flatMap(ListFilter.init(rawValue:)) { model.filter = filter }
                 if let text = info["search"] { model.searchText = text }
                 if let sort = info["sort"].flatMap(ListSort.init(rawValue:)) { model.sort = sort }
-                if let tab = info["detailTab"].flatMap(DetailTab.init(rawValue:)) { model.detailTab = tab }
                 if let id = info["markUnread"] { model.setUnread(id, true) }
                 if let id = info["markRead"] { model.setUnread(id, false) }
                 if let id = info["toggleWatch"] { model.toggleWatching(id) }
@@ -24,7 +24,6 @@ enum DebugHooks {
                    let window = mainWindow {
                     window.setContentSize(NSSize(width: size[0], height: size[1]))
                 }
-                if let show = info["showDiscussion"] { UserDefaults.standard.set(show == "1", forKey: "showDiscussion") }
                 if let mode = info["appearance"] {
                     NSApp.appearance = mode == "light" ? NSAppearance(named: .aqua) : mode == "dark" ? NSAppearance(named: .darkAqua) : nil
                 }
@@ -32,7 +31,38 @@ enum DebugHooks {
                 if let id = info["toggleIgnore"] { model.toggleIgnored(id) }
                 if let id = info["removeAdded"] { model.removeAdded(id) }
                 if info["poll"] == "1" { Task { await model.poll() } }
-                if let id = info["start"], let pr = model.tracked[id]?.pr { model.startReview(pr, options: model.reviewOptions(for: pr)) }
+                if let id = info["start"], let item = model.tracked[id] { model.quickReview(item) }
+                if let id = info["reviewOptions"], let item = model.tracked[id] { model.showReviewOptions(item) }
+                if info["goToDraft"] == "1" { model.draftScrollRequest = UUID() }
+                // Stands in for Claude submitting a draft: copies a submit_review JSON file to the selected review's draft path.
+                if let path = info["submitDraft"], let id = model.selection, let review = model.latestReview(id),
+                   let target = review.workspace?.claudeDraftPath, let data = FileManager.default.contents(atPath: path) {
+                    try? data.write(to: URL(fileURLWithPath: target), options: .atomic)
+                }
+                if let id = info["discard"], let review = model.latestReview(id) { model.dismiss(review.id) }
+                if let action = info["reviewAction"], let id = model.selection, let review = model.latestReview(id) {
+                    switch action {
+                    case "undo": model.undoRevision(review.id)
+                    case "keepMine": model.keepMine(review.id)
+                    case "useClaudes": model.useClaudes(review.id)
+                    case "cancel": model.cancel(review.id)
+                    case "discuss": model.discussInHerdr(review.id)
+                    default: break
+                    }
+                }
+                // "index|text" for the selected review's comment, or index -1 for the summary: the user's words, or Claude's text as the user edited it.
+                for key in ["setWords", "editClaude"] {
+                    guard let value = info[key], let bar = value.firstIndex(of: "|"), let index = Int(value[..<bar]),
+                          let id = model.selection, let review = model.latestReview(id) else { continue }
+                    let text = String(value[value.index(after: bar)...])
+                    model.update(review.id) { review in
+                        if index < 0 {
+                            if key == "setWords" { review.summaryWords = text } else { review.summary = text }
+                        } else if review.comments.indices.contains(index) {
+                            if key == "setWords" { review.comments[index].words = text } else { review.comments[index].body = text }
+                        }
+                    }
+                }
                 if let text = info["addPR"] { Task { try? await model.addPullRequest(text) } }
                 if info["showAddPR"] == "1" { model.showingAddPR = true }
                 if info["showAddRepo"] == "1" { model.showingAddRepo = true }
@@ -47,6 +77,16 @@ enum DebugHooks {
                 if let scope = info["scope"] { UserDefaults.standard.set(scope, forKey: "reviewSettingsScope") }
                 if let editing = info["editingAuth"] { model.setEditingAuth(editing == "1") }
                 if info["authChanged"] == "1" { model.githubAuthChanged() }
+                if let path = info["dumpMenu"] {
+                    let lines = (NSApp.mainMenu?.items ?? []).flatMap { top -> [String] in
+                        top.submenu?.update()
+                        return [top.title] + (top.submenu?.items ?? []).map { item in
+                            let keys = item.keyEquivalent.isEmpty ? "" : " [\(item.keyEquivalentModifierMask.rawValue >> 16):\(item.keyEquivalent)]"
+                            return "  \(item.isSeparatorItem ? "—" : item.title)\(keys)\(item.isEnabled ? "" : " (disabled)")"
+                        }
+                    }
+                    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+                }
                 if let path = info["dumpState"] {
                     let items = model.tracked.values.sorted { $0.id < $1.id }.map { item in
                         let reasons = item.reasons.map(\.rawValue).sorted().joined(separator: ",")
@@ -56,10 +96,6 @@ enum DebugHooks {
                     let lines = ["lastPoll=\(model.lastPoll.map { "\($0)" } ?? "nil") polling=\(model.isPolling) error=\(model.pollError ?? "nil")",
                                  "viewer=\(model.viewer) tracked=\(model.tracked.count) selection=\(model.selection ?? "nil") mailbox=\(model.mailbox.rawValue) visible=\(model.visible.count)"] + items
                     try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
-                }
-                if let text = info["discuss"], let id = model.selection, let review = model.latestReview(id) {
-                    UserDefaults.standard.set(true, forKey: "showDiscussion")
-                    model.discuss(review.id, message: text)
                 }
                 // "pending", or an event such as "COMMENT". Posts to GitHub.
                 if let how = info["post"], let id = model.selection, let review = model.latestReview(id) {
@@ -117,19 +153,9 @@ enum DebugHooks {
         }
     }
 
-    /// Scrolls the window's tallest scroll view.
+    /// Scrolls the window's tallest scroll view; a negative offset counts from the bottom.
     private static func scroll(windowTitle: String?, to y: Double) {
         let window = window(titled: windowTitle)
-        var webViews: [WKWebView] = []
-        func collectWeb(_ v: NSView) {
-            if let web = v as? WKWebView { webViews.append(web) }
-            v.subviews.forEach(collectWeb)
-        }
-        if let content = window?.contentView { collectWeb(content) }
-        if let web = webViews.max(by: { $0.frame.height < $1.frame.height }) {
-            web.evaluateJavaScript("window.scrollTo(0, \(y))")
-            return
-        }
         var views: [NSScrollView] = []
         func collect(_ v: NSView) {
             if let scroll = v as? NSScrollView { views.append(scroll) }
@@ -137,7 +163,8 @@ enum DebugHooks {
         }
         if let content = window?.contentView { collect(content) }
         guard let target = views.max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }) else { return }
-        target.contentView.scroll(to: NSPoint(x: 0, y: y))
+        let height = target.documentView?.frame.height ?? 0
+        target.contentView.scroll(to: NSPoint(x: 0, y: y < 0 ? max(0, height - target.contentView.bounds.height + y + 1) : y))
         target.reflectScrolledClipView(target.contentView)
     }
 

@@ -6,7 +6,6 @@ enum Headless {
 
     static func run(_ args: [String]) async -> Int32 {
         let settings = AppSettings.load()
-        let presets = Presets.builtIn + Store.load("presets.json", default: [Preset]())
 
         func value(after flag: String) -> String? {
             guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
@@ -34,27 +33,32 @@ enum Headless {
                 let policy = settings.policy(for: key.slug)
                 var options = policy.options(automatic: false)
                 if let model = value(after: "--model") { options.model = model }
-                if let effort = value(after: "--effort") { options.effort = effort }
+                if let level = value(after: "--level") { options.effort = level }
                 if let budget = value(after: "--budget").flatMap(Double.init) { options.budget = Limit(on: budget > 0, value: budget) }
-                if let scope = value(after: "--scope") { options.scopePresetID = "builtin.scope.\(scope)" }
-                if let voice = value(after: "--voice") { options.voicePresetID = "builtin.voice.\(voice)" }
-                let scope = presets.first { $0.id == options.scopePresetID } ?? presets.first { $0.kind == .scope }!
-                let voice = presets.first { $0.id == options.voicePresetID } ?? presets.first { $0.kind == .voice }!
+                if let focus = value(after: "--focus") { options.focus = focus }
+                try ReviewPlugin.install()
+                let log: @Sendable (LogEntry) -> Void = { entry in
+                    FileHandle.standardError.write(Data("[\(entry.kind.rawValue)] \(entry.text)\n".utf8))
+                }
 
-                let result = try await Pipeline.run(
-                    key: key,
-                    options: .init(settings: settings, model: options.model, effort: options.effort,
-                                   budgetUSD: options.budget.effective, timeoutMinutes: options.timeLimit.effective,
-                                   scope: scope.text, voice: voice.text, extra: options.instructions),
-                    locator: RepoLocator(),
-                    onStage: { _ in },
-                    log: { entry in FileHandle.standardError.write(Data("[\(entry.kind.rawValue)] \(entry.text)\n".utf8)) })
+                let prepared = try await Pipeline.prepare(key: key, settings: settings, locator: RepoLocator(), worktree: true, log: log)
+                var review = Review(pr: prepared.pr, options: options,
+                                    command: ReviewPlugin.command(level: options.effort, number: key.number, focus: options.focus),
+                                    place: .background)
+                review.workspace = prepared.workspace
+                let outcome = try await ReviewRunner.run(
+                    review, workspace: prepared.workspace,
+                    claude: ClaudeOptions(path: try Pipeline.claudePath(settings), maxBudgetUSD: options.budget.effective,
+                                          timeoutMinutes: options.timeLimit.effective),
+                    log: log)
+                review.sessionID = outcome.sessionID
+                review.costUSD = outcome.costUSD
+                let data = try Data(contentsOf: URL(fileURLWithPath: prepared.workspace.claudeDraftPath))
+                review.take(try JSONDecoder().decode(ClaudeDraft.self, from: data), index: DiffIndex(path: prepared.workspace.rawDiffPath))
 
-                var review = Review(pr: result.pr, options: options)
-                review.apply(result)
                 print("== Summary (\(review.event.label)) ==\n\(review.summary)\n")
                 for comment in review.comments {
-                    print("== [\(comment.severity.rawValue)] \(comment.location)\(comment.inDiff ? "" : "  (not in diff)") ==\n\(comment.body)\n")
+                    print("== [\(comment.severity.label)] \(comment.location)\(comment.inDiff ? "" : "  (not in diff)") ==\n\(comment.body)\n")
                 }
                 let payload = Poster.payload(for: review, event: review.event, footer: policy[\.footer])
                 let json = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
@@ -64,12 +68,14 @@ enum Headless {
                 if args.contains("--save") {
                     review.status = .drafted
                     review.finishedAt = Date()
+                    review.workspace = nil
                     Store.save([review] + Store.load("reviews.json", default: [Review]()), "reviews.json")
                     print("Saved as a draft in PRPro.")
-                } else if args.contains("--keep") {
-                    print("Worktree kept. Continue with: cd '\(result.workspace.worktree)' && claude --resume \(review.sessionID ?? "")")
+                }
+                if args.contains("--keep") {
+                    print("Worktree kept. Continue with: cd '\(prepared.workspace.worktree)' && claude --resume \(outcome.sessionID)")
                 } else {
-                    await WorkspaceBuilder.remove(result.workspace)
+                    await WorkspaceBuilder.remove(prepared.workspace)
                 }
 
             default:
@@ -87,10 +93,9 @@ enum Headless {
             Usage:
               PRPro --list                     List the open PRs PRPro would track
               PRPro --scan                     List local clones found in the configured folders
-              PRPro --review <owner/repo#N|URL> [--model M] [--effort E] [--budget USD]
-                                  [--scope standard|bugs|thorough|security] [--voice colleague|terse|mentor]
-                                  [--keep | --save]
-                                                    Review a PR and print the draft. Never posts.
+              PRPro --review <owner/repo#N|URL> [--level low|medium|high|xhigh|max] [--focus TEXT]
+                                  [--model M] [--budget USD] [--keep] [--save]
+                                                    Review a PR in the background and print the draft. Never posts.
                                                     --keep leaves the worktree for `claude --resume`.
                                                     --save adds the draft to the app (quit the app first).
 
