@@ -175,14 +175,15 @@ final class AppModel {
 
     /// Marking the pull request on screen unread keeps it unread until I leave it.
     func setUnread(_ id: String, _ unread: Bool) {
-        guard tracked[id] != nil else { return }
-        tracked[id]?.unread = unread
+        guard var item = tracked[id] else { return }
+        item.unread = unread
         if unread {
             if id == selection { keptUnread = id }
         } else {
-            tracked[id]?.seenAt = max(Date(), tracked[id]?.status.othersActivityAt ?? .distantPast)
+            item.seenAt = max(Date(), item.status.othersActivityAt ?? .distantPast)
             if keptUnread == id { keptUnread = nil }
         }
+        tracked[id] = item
     }
 
     func toggleWatching(_ id: String) {
