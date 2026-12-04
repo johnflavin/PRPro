@@ -4,6 +4,8 @@ import AppKit
 struct Herdr: Sendable {
     static let bundleID = "dev.herdr.app"
     let path: String
+    /// herdr-core's CLI, hc.
+    var core: String?
 
     struct Failure: LocalizedError {
         var message: String
@@ -32,7 +34,7 @@ struct Herdr: Sendable {
 
     static func locate(_ settings: AppSettings) -> Herdr? {
         let path = settings.herdrPath.isEmpty ? defaultPath : Tools.locate("herdr-app", override: settings.herdrPath)
-        return path.map(Herdr.init)
+        return path.map { Herdr(path: $0, core: Tools.locate("hc")) }
     }
 
     /// Whether the app is open to make tabs in.
@@ -40,16 +42,30 @@ struct Herdr: Sendable {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
-    /// The pull request branch's own worktree when it has one, otherwise the repository, and the space whose folder is
-    /// in that checkout.
+    /// The pull request branch's own worktree when it has one, otherwise the repository, and the space in that
+    /// checkout: the one herdr names after it, because its first terminal is there now.
     func place(repoPath: String, branch: String) async throws -> Place {
         let cwd = await Self.worktree(of: repoPath, branch: branch) ?? repoPath
         let checkout = Self.checkout(containing: cwd)
-        let spaces = try await run(["ls"])["spaces"] as? [[String: Any]] ?? []
-        let space = spaces.first { space in
-            space["machine"] as? String == nil && (space["folder"] as? String).map(Self.checkout(containing:)) == checkout
+        for space in try await run(["ls"])["spaces"] as? [[String: Any]] ?? [] where space["machine"] as? String == nil {
+            let tabs = space["tabs"] as? [[String: Any]] ?? []
+            let first = tabs.lazy.compactMap { ($0["terminals"] as? [[String: Any]])?.first?["terminal"] as? String }.first
+            var folder = space["folder"] as? String
+            if let first, let now = await liveFolder(of: first) { folder = now }
+            if let folder, Self.checkout(containing: folder) == checkout {
+                return Place(spaceID: space["id"] as? String, cwd: cwd)
+            }
         }
-        return Place(spaceID: space?["id"] as? String, cwd: cwd)
+        return Place(spaceID: nil, cwd: cwd)
+    }
+
+    /// Where the terminal's program is now. herdr's own folder for a space is where its first terminal started.
+    private func liveFolder(of terminal: String) async -> String? {
+        guard let core, let result = try? await Shell.run(core, ["get", terminal, "--json"]),
+              let info = (try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8))) as? [String: Any] else {
+            return nil
+        }
+        return (info["foreground"] as? [String: Any])?["cwd"] as? String
     }
 
     /// Opens a tab titled `name` running `argv` in `folder`, in the place's space or a new one, without showing it.

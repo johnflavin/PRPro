@@ -63,6 +63,17 @@ enum DebugHooks {
                         }
                     }
                 }
+                // "repository path|branch|output path": the herdr space a review there would open its tab in.
+                if let value = info["herdrPlace"], let herdr = Herdr.locate(model.settings) {
+                    let parts = value.components(separatedBy: "|")
+                    if parts.count == 3 {
+                        Task {
+                            let place = try? await herdr.place(repoPath: parts[0], branch: parts[1])
+                            try? "\(place?.spaceID ?? "new space") \(place?.cwd ?? "failed")\n"
+                                .write(toFile: parts[2], atomically: true, encoding: .utf8)
+                        }
+                    }
+                }
                 if let text = info["addPR"] { Task { try? await model.addPullRequest(text) } }
                 if info["showAddPR"] == "1" { model.showingAddPR = true }
                 if info["showAddRepo"] == "1" { model.showingAddRepo = true }
