@@ -30,7 +30,7 @@ enum ReviewRunner {
             "--tools", "Read,Grep,Glob,Bash,Skill,Agent,ToolSearch",
             "--permission-mode", "dontAsk",
         ]
-        args += ReviewPlugin.claudeArguments(review: review, sessionID: session,
+        args += ReviewPlugin.claudeArguments(review: review, draftPath: workspace.claudeDraftPath, sessionID: session,
                                              alsoAllowed: ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"])
         if claude.maxBudgetUSD > 0 { args += ["--max-budget-usd", String(format: "%.2f", claude.maxBudgetUSD)] }
         try? FileManager.default.removeItem(atPath: workspace.claudeDraftPath)
@@ -40,8 +40,7 @@ enum ReviewRunner {
         }
         let state = State()
         let process = try await Shell.stream(claude.path, args, cwd: workspace.worktree,
-                                             timeout: claude.timeoutMinutes > 0 ? claude.timeoutMinutes * 60 : nil,
-                                             env: [ReviewPlugin.draftPathVariable: workspace.claudeDraftPath]) { line in
+                                             timeout: claude.timeoutMinutes > 0 ? claude.timeoutMinutes * 60 : nil) { line in
             guard let data = line.data(using: .utf8),
                   let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             switch event["type"] as? String {

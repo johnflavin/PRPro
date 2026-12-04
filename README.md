@@ -14,15 +14,15 @@ reviews them with your local `claude` CLI.
   finished review) apply to all repositories and can be overridden per organization and per repository
   (Settings → Reviews).
 - Reviews with Claude Code's `/code-review`, through a small plugin that hands the findings back to the app. Reviews
-  you start run in a [herdr](https://herdr.dev) tab at the repository, where you can talk to Claude; automatic reviews,
-  and reviews when herdr isn't running, run `claude -p` in a temporary worktree of your local clone, where Claude can
+  you start run in a tab in the [herdr](https://herdr.dev) app at the repository, where you can talk to Claude; automatic
+  reviews, and reviews when herdr isn't open, run `claude -p` in a temporary worktree of your local clone, where Claude can
   only read. Both use your existing Claude login. Repositories without a local clone are cloned into
   `~/Library/Application Support/PRPro/clones`.
 - The draft appears at the end of the conversation, with Claude's text quoted below room for your own words.
 
 ## Build and run
 
-Requires macOS 15, the Xcode command-line tools, and `claude`; herdr is optional.
+Requires macOS 15, the Xcode command-line tools, and `claude`; the herdr app is optional.
 
 ```
 scripts/make-signing-identity.sh   # once, so the keychain keeps trusting the app after rebuilds

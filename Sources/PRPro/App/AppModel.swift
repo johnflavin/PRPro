@@ -737,7 +737,7 @@ final class AppModel {
     func cancel(_ id: UUID) {
         guard let review = review(id) else { return }
         if let tab = review.herdr, review.status == .running, let herdr = Herdr.locate(settings) {
-            Task { await herdr.closeTab(tab.tabID) }
+            Task { await herdr.close(tab) }
             update(id) {
                 $0.herdr = nil
                 $0.agentStatus = nil
@@ -805,14 +805,20 @@ final class AppModel {
         guard let review = review(id), review.herdr == nil, let workspace = review.workspace, workspace.hasWorktree != false,
               let session = review.sessionID, !openingHerdr.contains(id) else { return }
         guard let herdr = Herdr.locate(settings) else {
-            update(id) { $0.error = "Couldn't find herdr. Set its path in Settings → Local Setup." }
+            update(id) { $0.error = "Couldn't find herdr. Set the path to herdr-app in Settings → Local Setup." }
+            return
+        }
+        guard Herdr.isRunning else {
+            update(id) { $0.error = "Open herdr first." }
             return
         }
         openingHerdr.insert(id)
+        let settings = settings
         Task {
             defer { openingHerdr.remove(id) }
             do {
-                let tab = try await Pipeline.discussInHerdr(review, workspace: workspace, sessionID: session, herdr: herdr)
+                let tab = try await Pipeline.discussInHerdr(review, workspace: workspace, sessionID: session, herdr: herdr,
+                                                            claude: try Pipeline.claudePath(settings))
                 update(id) { $0.herdr = tab; $0.place = .herdr; $0.error = nil }
                 await herdr.show(tab)
             } catch {
@@ -879,11 +885,11 @@ final class AppModel {
             var herdr: Herdr?
             if review.runsIn == .herdr {
                 let found = Herdr.locate(settings)
-                if let found, await found.isRunning() {
+                if let found, Herdr.isRunning {
                     herdr = found
                 } else {
                     log(.info(found == nil ? "Couldn't find herdr, so the review runs in the background."
-                                           : "herdr isn't running, so the review runs in the background."))
+                                           : "herdr isn't open, so the review runs in the background."))
                     update(id) { $0.place = .background }
                 }
             }
@@ -897,12 +903,11 @@ final class AppModel {
             try Task.checkCancellation()
             review = self.review(id) ?? review
             if let herdr {
-                let started = try await Pipeline.startInHerdr(review, workspace: prepared.workspace, herdr: herdr, log: log)
+                let started = try await Pipeline.startInHerdr(review, workspace: prepared.workspace, herdr: herdr,
+                                                              claude: try Pipeline.claudePath(settings), log: log)
                 update(id) {
                     $0.herdr = started.tab
                     $0.sessionID = started.sessionID
-                    $0.agentStatus = started.prompted ? "working" : "blocked"
-                    $0.commandPending = started.prompted ? nil : true
                 }
                 if self.review(id)?.status != .running { closeHerdrTab(id) }
             } else {
@@ -1002,32 +1007,25 @@ final class AppModel {
 
     private func followHerdr() async {
         let followed = reviews.filter { $0.herdr != nil && [.running, .drafted, .posting].contains($0.status) }
-        guard !followed.isEmpty, let herdr = Herdr.locate(settings), let agents = try? await herdr.agents() else { return }
+        guard !followed.isEmpty, Herdr.isRunning, let herdr = Herdr.locate(settings),
+              let terminals = try? await herdr.terminals() else { return }
         for review in followed {
             guard let tab = review.herdr else { continue }
-            if let agent = agents[tab.paneID] {
-                if review.agentStatus != agent.status { update(review.id) { $0.agentStatus = agent.status } }
-                if review.commandPending == true, agent.status == "idle" || agent.status == "done", let command = review.command {
-                    update(review.id) { $0.commandPending = nil }
-                    do {
-                        try await herdr.prompt(tab.paneID, command)
-                        appendLog(.info("Started Claude with \(command)."), to: review.id)
-                    } catch {
-                        appendLog(.error("Couldn't give Claude the command: \(error.localizedDescription)"), to: review.id)
-                    }
-                }
+            let terminal = terminals[tab.terminal]
+            // Claude reports no status while it starts up, and none after it exits, leaving its shell.
+            if let terminal, terminal.status != nil || review.agentStatus == nil {
+                if review.agentStatus != terminal.status { update(review.id) { $0.agentStatus = terminal.status } }
                 continue
             }
-            let tabOpen = await herdr.tabExists(tab.tabID)
             update(review.id) {
                 guard $0.herdr == tab else { return }
                 $0.agentStatus = nil
-                if tabOpen == false { $0.herdr = nil }
+                if terminal == nil { $0.herdr = nil }
                 guard $0.status == .running else { return }
                 $0.status = .failed
                 $0.finishedAt = Date()
-                $0.error = tabOpen == false ? "Its herdr tab closed before Claude gave PRPro a draft."
-                                            : "Claude stopped before giving PRPro a draft."
+                $0.error = terminal == nil ? "Its herdr tab closed before Claude gave PRPro a draft."
+                                           : "Claude stopped before giving PRPro a draft."
             }
         }
     }
@@ -1036,7 +1034,7 @@ final class AppModel {
         guard let tab = review(id)?.herdr else { return }
         update(id) { $0.herdr = nil; $0.agentStatus = nil }
         guard let herdr = Herdr.locate(settings) else { return }
-        Task { await herdr.closeTab(tab.tabID) }
+        Task { await herdr.close(tab) }
     }
 
     func update(_ id: UUID, _ change: (inout Review) -> Void) {

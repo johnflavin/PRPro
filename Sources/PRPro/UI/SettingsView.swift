@@ -106,12 +106,12 @@ private struct LocalSettings: View {
             Section {
                 TextField("claude", text: $model.settings.claudePath,
                           prompt: Text(Tools.locate("claude") ?? "Not found"))
-                TextField("herdr", text: $model.settings.herdrPath,
-                          prompt: Text(Tools.locate("herdr") ?? "Not found"))
+                TextField("herdr-app", text: $model.settings.herdrPath,
+                          prompt: Text(Herdr.defaultPath ?? "Not found"))
             } header: {
                 Text("Command-line tools")
             } footer: {
-                Text("Reviews you start run Claude in a herdr tab at the repository, or the pull request branch's worktree if it has one. Automatic reviews, and reviews when herdr isn't running, run `claude -p` in the background in a temporary checkout, where Claude can only read. Both use your normal Claude login.")
+                Text("Reviews you start run Claude in a tab in the herdr app, at the repository or the pull request branch's worktree if it has one. Automatic reviews, and reviews when herdr isn't open, run `claude -p` in the background in a temporary checkout, where Claude can only read. Both use your normal Claude login.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

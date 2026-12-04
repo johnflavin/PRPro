@@ -226,11 +226,11 @@ struct RunningCard: View {
             Text("#\(review.pr.key.number)").foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Cancel") { model.cancel(review.id) }
-        } else if review.herdr != nil, review.agentStatus != "working" {
+        } else if review.herdr != nil, let status = review.agentStatus, status != "working" {
             Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
                 .foregroundStyle(.orange)
             Text("Claude is waiting for you in herdr").fontWeight(.semibold)
-            Text(review.agentStatus == "blocked" ? "It needs your answer" : "It stopped before giving PRPro a draft")
+            Text(status == "blocked" ? "It needs your answer" : "It stopped before giving PRPro a draft")
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Stop") { model.cancel(review.id) }

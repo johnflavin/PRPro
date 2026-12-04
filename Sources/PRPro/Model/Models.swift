@@ -295,9 +295,10 @@ enum ReviewPlace: String, Codable, CaseIterable, Identifiable, Sendable {
 
 /// The herdr tab a review runs in.
 struct HerdrTab: Codable, Hashable, Sendable {
-    var workspaceID: String
+    @DefaultEmpty var spaceID = ""
     var tabID: String
-    var paneID: String
+    /// Claude's terminal, such as t1k.
+    @DefaultEmpty var terminal = ""
     var cwd: String
 }
 
@@ -355,10 +356,8 @@ struct Review: Codable, Identifiable, Sendable {
     var sessionID: String?
     var workspace: Workspace?
     var herdr: HerdrTab?
-    /// What herdr last reported the agent doing: working, blocked, idle or done.
+    /// What Claude in herdr last reported doing: working, blocked, idle or done.
     var agentStatus: String?
-    /// Claude in herdr hasn't been given the command yet, because it started up asking something.
-    var commandPending: Bool?
     var log: [LogEntry] = []
     var error: String?
     var postedURL: String?

@@ -4,10 +4,9 @@ import Foundation
 /// its findings to PRPro through the submit_review tool, which PRPro itself serves over MCP.
 enum ReviewPlugin {
     static let dir = Paths.appSupport + "/claude-plugin"
-    static let mcpConfigPath = dir + "/mcp.json"
     static let skillPath = dir + "/skills/review/SKILL.md"
     static let submitTool = "mcp__prpro__submit_review"
-    /// Where the submit_review tool writes the draft. Set for each review.
+    /// Where the submit_review tool writes the draft.
     static let draftPathVariable = "PRPRO_DRAFT"
 
     /// The part of the skill PRPro needs. The user's instructions follow it.
@@ -38,28 +37,28 @@ enum ReviewPlugin {
         return requiredSkill + (instructions.isEmpty ? "" : "\n\n" + instructions) + "\n"
     }
 
-    /// Writes the plugin, with the user's instructions in its skill, and the MCP configuration that points at this
-    /// copy of PRPro.
+    /// Writes the plugin, with the user's instructions in its skill.
     static func install(instructions: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(atPath: dir + "/.claude-plugin", withIntermediateDirectories: true)
         try fm.createDirectory(atPath: dir + "/skills/review", withIntermediateDirectories: true)
         let manifest: [String: Any] = ["name": "prpro", "description": "Reviews pull requests for PRPro."]
-        let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        let mcp: [String: Any] = ["mcpServers": ["prpro": ["command": executable, "args": ["--mcp-draft"]]]]
         try write(JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]),
                   to: dir + "/.claude-plugin/plugin.json")
         try write(Data(skill(instructions: instructions).utf8), to: skillPath)
-        try write(JSONSerialization.data(withJSONObject: mcp, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-                  to: mcpConfigPath)
     }
 
-    /// Arguments for claude that every review gets.
+    /// Arguments for claude that every review gets, with submit_review writing to `draftPath`.
     /// With `resume`, continues that session instead of starting one with `sessionID`.
-    static func claudeArguments(review: Review, sessionID: String, resume: Bool = false, alsoAllowed: [String] = []) -> [String] {
+    static func claudeArguments(review: Review, draftPath: String, sessionID: String, resume: Bool = false,
+                                alsoAllowed: [String] = []) -> [String] {
+        let server: [String: Any] = ["command": Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                     "args": [DraftServer.flag], "env": [draftPathVariable: draftPath]]
+        let mcp = (try? JSONSerialization.data(withJSONObject: ["mcpServers": ["prpro": server]],
+                                               options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         var args = [
             "--plugin-dir", dir,
-            "--mcp-config", mcpConfigPath,
+            "--mcp-config", String(decoding: mcp, as: UTF8.self),
             "--allowedTools", ([submitTool, "Bash(gh pr diff:*)", "Bash(gh pr view:*)"] + alsoAllowed).joined(separator: ","),
         ]
         args += resume ? ["--resume", sessionID] : ["--session-id", sessionID, "--name", "Review \(review.pr.key.id)"]

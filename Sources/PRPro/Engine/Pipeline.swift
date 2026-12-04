@@ -41,52 +41,25 @@ enum Pipeline {
         return claude
     }
 
-    /// Opens a tab titled with the pull request's number, starts Claude there and gives it the review command.
-    /// When Claude starts up asking something, such as whether to trust the folder, the command isn't sent yet.
-    static func startInHerdr(_ review: Review, workspace: Workspace, herdr: Herdr,
-                             log: @escaping @Sendable (LogEntry) -> Void) async throws -> (tab: HerdrTab, sessionID: String, prompted: Bool) {
+    /// Opens a herdr tab titled with the pull request's number, with Claude starting the review in it.
+    static func startInHerdr(_ review: Review, workspace: Workspace, herdr: Herdr, claude: String,
+                             log: @escaping @Sendable (LogEntry) -> Void) async throws -> (tab: HerdrTab, sessionID: String) {
         let place = try await herdr.place(repoPath: workspace.repoPath, branch: review.pr.headRef)
-        let opened = try await herdr.openTab(workspaceID: place.workspaceID, cwd: place.cwd, label: "#\(review.pr.key.number)",
-                                             env: [ReviewPlugin.draftPathVariable: workspace.claudeDraftPath])
-        let tab = HerdrTab(workspaceID: place.workspaceID, tabID: opened.tabID, paneID: opened.paneID, cwd: place.cwd)
-        log(.info("Opened a herdr tab in \(Tools.abbreviate(place.cwd))."))
         let session = UUID().uuidString.lowercased()
-        do {
-            try await herdr.startClaude(name: Herdr.agentName(for: review.pr.key), paneID: tab.paneID,
-                                        arguments: ReviewPlugin.claudeArguments(review: review, sessionID: session))
-        } catch let error as Herdr.Failure where error.code == "agent_not_ready" {
-            log(.info("Claude is waiting for an answer in herdr before it can start the review."))
-            return (tab, session, false)
-        } catch {
-            await herdr.closeTab(tab.tabID)
-            throw error
-        }
-        do {
-            try await herdr.prompt(tab.paneID, review.command ?? "")
-        } catch {
-            await herdr.closeTab(tab.tabID)
-            throw error
-        }
-        log(.info("Started Claude with \(review.command ?? "")."))
-        return (tab, session, true)
+        let args = ReviewPlugin.claudeArguments(review: review, draftPath: workspace.claudeDraftPath, sessionID: session)
+        let tab = try await herdr.open(name: "#\(review.pr.key.number)", in: place, folder: place.cwd,
+                                       argv: [claude] + args, task: review.command)
+        log(.info("Started Claude in a herdr tab in \(Tools.abbreviate(tab.cwd)) with \(review.command ?? "")."))
+        return (tab, session)
     }
 
-    /// Opens a tab that continues a background review's Claude session, in the checkout it ran in. The tab stays open
-    /// when Claude starts up asking something, such as whether to trust the folder.
-    static func discussInHerdr(_ review: Review, workspace: Workspace, sessionID: String, herdr: Herdr) async throws -> HerdrTab {
+    /// Opens a herdr tab that continues a background review's Claude session, in the checkout it ran in.
+    static func discussInHerdr(_ review: Review, workspace: Workspace, sessionID: String, herdr: Herdr,
+                               claude: String) async throws -> HerdrTab {
         let place = try await herdr.place(repoPath: workspace.repoPath, branch: review.pr.headRef)
-        let opened = try await herdr.openTab(workspaceID: place.workspaceID, cwd: workspace.worktree, label: "#\(review.pr.key.number)",
-                                             env: [ReviewPlugin.draftPathVariable: workspace.claudeDraftPath])
-        let tab = HerdrTab(workspaceID: place.workspaceID, tabID: opened.tabID, paneID: opened.paneID, cwd: workspace.worktree)
-        do {
-            try await herdr.startClaude(name: Herdr.agentName(for: review.pr.key), paneID: tab.paneID,
-                                        arguments: ReviewPlugin.claudeArguments(review: review, sessionID: sessionID, resume: true))
-        } catch let error as Herdr.Failure where error.code == "agent_not_ready" {
-            return tab
-        } catch {
-            await herdr.closeTab(tab.tabID)
-            throw error
-        }
-        return tab
+        let args = ReviewPlugin.claudeArguments(review: review, draftPath: workspace.claudeDraftPath, sessionID: sessionID,
+                                                resume: true)
+        return try await herdr.open(name: "#\(review.pr.key.number)", in: place, folder: workspace.worktree,
+                                    argv: [claude] + args, task: nil)
     }
 }
