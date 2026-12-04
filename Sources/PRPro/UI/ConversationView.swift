@@ -101,7 +101,7 @@ struct ConversationHTML {
         """
         <!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
         <style>\(MarkdownStyle.css)\(Self.css)</style></head>
-        <body><div class="layout"><main>\(main)</main><aside>\(aside)</aside></div></body></html>
+        <body><main>\(main)</main></body></html>
         """
     }
 
@@ -221,62 +221,6 @@ struct ConversationHTML {
         "<div class=\"event\">\(mark)<div><b>\(actor.map(name) ?? "Someone")</b> \(text) <span class=\"muted\">\(relative(at))</span>\(extra)</div></div>"
     }
 
-    // MARK: Details
-
-    private var aside: String {
-        let status = item.status
-        var sections: [String] = []
-        let reviewers = status.reviewers.map { reviewer -> String in
-            let (text, tone) = switch reviewer.state {
-            case "APPROVED": ("Approved", "good")
-            case "CHANGES_REQUESTED": ("Changes requested", "bad")
-            case "REQUESTED": ("Requested", "muted")
-            case "DISMISSED": ("Dismissed", "muted")
-            default: ("Commented", "muted")
-            }
-            let person = Person(login: reviewer.login, avatar: reviewer.avatar)
-            let face = reviewer.isTeam ? "<span class=\"avatar team\" style=\"width:18px;height:18px\"></span>" : avatar(person, size: 18)
-            return "<div class=\"person\">\(face)<span class=\"grow\">\(escape(reviewer.login))</span><span class=\"\(tone)\">\(text)</span></div>"
-        }
-        sections.append(section("Reviewers", reviewers.isEmpty ? "<span class=\"muted\">None</span>" : reviewers.joined()))
-        if status.state == .open {
-            let checks: (String, String) = switch status.checks {
-            case "SUCCESS"?: ("Passing", "good")
-            case "FAILURE"?, "ERROR"?: ("Failing", "bad")
-            case "PENDING"?, "EXPECTED"?: ("Running", "warn")
-            default: ("None", "muted")
-            }
-            sections.append(section("Checks", "<span class=\"\(checks.1)\">\(checks.0)</span>"))
-            let merging: (String, String) = switch status.mergeable {
-            case "CONFLICTING"?: ("Has conflicts", "bad")
-            case "MERGEABLE"?: ("No conflicts", "good")
-            default: ("Checking…", "muted")
-            }
-            sections.append(section("Merging", "<span class=\"\(merging.1)\">\(merging.0)</span>"))
-        }
-        if !conversation.assignees.isEmpty {
-            sections.append(section("Assignees", conversation.assignees.map { person in
-                "<div class=\"person\">\(avatar(person, size: 18))<span class=\"grow\">\(escape(person.login))</span></div>"
-            }.joined()))
-        }
-        if !status.labels.isEmpty {
-            sections.append(section("Labels", "<div class=\"labels\">" + status.labels.map { label in
-                "<span class=\"label\" style=\"--label:#\(escape(label.color))\">\(escape(label.name))</span>"
-            }.joined() + "</div>"))
-        }
-        if let milestone = conversation.milestone {
-            sections.append(section("Milestone", escape(milestone)))
-        }
-        sections.append(section("Branch", "<code class=\"branch\">\(escape(item.pr.headRef))</code> <span class=\"muted\">into</span> <code class=\"branch\">\(escape(item.pr.baseRef))</code>"))
-        let files = item.pr.changedFiles == 1 ? "1 file" : "\(item.pr.changedFiles) files"
-        sections.append(section("Changes", "<span class=\"good\">+\(item.pr.additions)</span> <span class=\"bad\">−\(item.pr.deletions)</span> in \(files)"))
-        return sections.joined()
-    }
-
-    private func section(_ title: String, _ content: String) -> String {
-        "<div class=\"section\"><h4>\(title)</h4>\(content)</div>"
-    }
-
     // MARK: Helpers
 
     private func name(_ person: Person) -> String {
@@ -317,19 +261,11 @@ struct ConversationHTML {
         html, body { overflow-y: auto; overflow-x: hidden; }
         .body { overflow-wrap: anywhere; } .body pre { overflow-x: auto; white-space: pre-wrap; } .body table { display: block; overflow-x: auto; }
         .card > header { flex-wrap: wrap; }
-        .layout { display: flex; gap: 28px; padding: 16px 20px 48px; align-items: flex-start; }
-        main { flex: 1 1 auto; min-width: 0; max-width: 900px; }
-        aside { flex: 0 0 190px; font-size: 12px; position: sticky; top: 16px; }
-        @media (max-width: 640px) {
-          .layout { flex-direction: column; align-items: stretch; gap: 12px; }
-          aside { position: static; flex: none; width: 100%; padding-top: 12px; border-top: 1px solid var(--border);
-                  display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 20px; }
-        }
+        main { display: block; padding: 16px 20px 48px; }
         .muted { color: var(--muted); } .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
         a.muted:hover { color: var(--link); }
         .item { margin: 0 0 16px; }
         .avatar { border-radius: 50%; flex: none; background: var(--header); display: inline-block; vertical-align: middle; }
-        .avatar.team { border-radius: 4px; }
         .card { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
         .card > header { display: flex; align-items: center; gap: 6px; padding: 7px 12px; background: var(--header); border-bottom: 1px solid var(--border); font-size: 12.5px; }
         .card > .body { padding: 10px 12px; }
@@ -354,12 +290,5 @@ struct ConversationHTML {
         .comment .who { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 4px; } .comment .body > :last-child { margin-bottom: 0; }
         .tag { font-size: 10.5px; font-weight: 600; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; color: var(--muted); margin-left: 4px; }
         .note { margin-left: 12px; }
-        .section { padding: 0 0 12px; margin: 0 0 12px; border-bottom: 1px solid var(--border); }
-        .section h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
-        .person { display: flex; align-items: center; gap: 7px; margin: 4px 0; } .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .labels { display: flex; flex-wrap: wrap; gap: 4px; }
-        .label { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--label); color: var(--fg);
-                 background: color-mix(in srgb, var(--label) 22%, transparent); }
-        code.branch { font-size: 11px; word-break: break-all; }
         """
 }

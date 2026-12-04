@@ -70,6 +70,7 @@ struct DetailToolbar: ToolbarContent {
 
 struct DetailHeader: View {
     let item: TrackedPR
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         let pr = item.pr
@@ -93,11 +94,192 @@ struct DetailHeader: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
+            DetailStatusRow(item: item, conversation: model.conversations[item.id])
+                .padding(.top, 2)
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Checks and conflicts first, then the size of the change, reviewers, assignees, labels and milestone.
+struct DetailStatusRow: View {
+    let item: TrackedPR
+    let conversation: Conversation?
+
+    var body: some View {
+        let status = item.status
+        let pr = item.pr
+        FlowLayout(spacing: 16, lineSpacing: 6) {
+            if status.state == .open {
+                HStack(spacing: 6) {
+                    Button {
+                        NSWorkspace.shared.open(URL(string: pr.url + "/checks") ?? pr.key.webURL)
+                    } label: {
+                        checksChip(status.checks)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open the checks on GitHub")
+                    mergeChip(status.mergeable, base: pr.baseRef)
+                }
+            }
+            HStack(spacing: 4) {
+                Text("+\(pr.additions)").foregroundStyle(.green)
+                Text("−\(pr.deletions)").foregroundStyle(.red)
+                Text(pr.changedFiles == 1 ? "in 1 file" : "in \(pr.changedFiles) files")
+            }
+            .fixedSize()
+            if !status.reviewers.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Reviewers")
+                    ForEach(status.reviewers, id: \.login) { ReviewerAvatar(reviewer: $0) }
+                }
+                .fixedSize()
+            }
+            if let assignees = conversation?.assignees, !assignees.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Assigned to")
+                    ForEach(assignees, id: \.login) { person in
+                        AvatarImage(login: person.login, url: person.avatar)
+                            .help(person.login)
+                    }
+                }
+                .fixedSize()
+            }
+            if !status.labels.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(status.labels, id: \.name) { LabelPill(label: $0) }
+                }
+                .fixedSize()
+            }
+            if let milestone = conversation?.milestone {
+                Label(milestone, systemImage: "flag")
+                    .fixedSize()
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private func checksChip(_ checks: String?) -> some View {
+        switch checks {
+        case "SUCCESS"?: StatusChip(text: "Checks passing", symbol: "checkmark", tint: .green)
+        case "FAILURE"?, "ERROR"?: StatusChip(text: "Checks failing", symbol: "xmark", tint: .red)
+        case "PENDING"?, "EXPECTED"?: StatusChip(text: "Checks running", symbol: "ellipsis", tint: .orange)
+        default: StatusChip(text: "No checks", symbol: "minus", tint: .secondary)
+        }
+    }
+
+    private func mergeChip(_ mergeable: String?, base: String) -> some View {
+        switch mergeable {
+        case "CONFLICTING"?:
+            StatusChip(text: "Has conflicts", symbol: "xmark", tint: .red).help("The branch conflicts with \(base)")
+        case "MERGEABLE"?:
+            StatusChip(text: "No conflicts", symbol: "checkmark", tint: .green).help("The branch merges cleanly into \(base)")
+        default:
+            StatusChip(text: "Checking for conflicts", symbol: "ellipsis", tint: .secondary).help("GitHub is still checking")
+        }
+    }
+}
+
+struct StatusChip: View {
+    let text: String
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(.caption.weight(.bold))
+            Text(text).fontWeight(.semibold)
+        }
+        .foregroundStyle(tint)
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(tint.opacity(0.15)))
+        .fixedSize()
+    }
+}
+
+/// A reviewer's avatar, badged with where their review stands.
+struct ReviewerAvatar: View {
+    let reviewer: ReviewerState
+
+    var body: some View {
+        let (text, badge, tint): (String, String?, Color) = switch reviewer.state {
+        case "APPROVED": ("Approved", "checkmark", .green)
+        case "CHANGES_REQUESTED": ("Changes requested", "exclamationmark", .red)
+        case "REQUESTED": ("Review requested", nil, .clear)
+        case "DISMISSED": ("Review dismissed", "minus", .gray)
+        default: ("Commented", "ellipsis", .gray)
+        }
+        AvatarImage(login: reviewer.login, url: reviewer.avatar, isTeam: reviewer.isTeam)
+            .opacity(reviewer.state == "REQUESTED" ? 0.5 : 1)
+            .overlay(alignment: .bottomTrailing) {
+                if let badge {
+                    Image(systemName: badge)
+                        .font(.system(size: 6, weight: .black))
+                        .foregroundStyle(.white)
+                        .frame(width: 11, height: 11)
+                        .background(Circle().fill(tint))
+                        .overlay(Circle().stroke(Color(nsColor: .textBackgroundColor), lineWidth: 1.5))
+                        .offset(x: 4, y: 3)
+                }
+            }
+            .help("\(reviewer.login): \(text)")
+            .accessibilityElement()
+            .accessibilityLabel("\(reviewer.login): \(text)")
+    }
+}
+
+/// A GitHub avatar, or a placeholder while it loads.
+struct AvatarImage: View {
+    let login: String
+    let url: String?
+    var size: CGFloat = 20
+    var isTeam = false
+
+    var body: some View {
+        Group {
+            if isTeam {
+                RoundedRectangle(cornerRadius: size / 4)
+                    .fill(Color.secondary.opacity(0.25))
+                    .overlay(Image(systemName: "person.2.fill").font(.system(size: size * 0.42)).foregroundStyle(.secondary))
+            } else {
+                AsyncImage(url: URL(string: url ?? "https://github.com/\(login).png?size=\(Int(size * 2))")) { image in
+                    image.resizable()
+                } placeholder: {
+                    Color.secondary.opacity(0.25)
+                }
+                .clipShape(Circle())
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct LabelPill: View {
+    let label: PRLabel
+
+    var body: some View {
+        let color = Color(hex: label.color) ?? .secondary
+        Text(label.name)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(color.opacity(0.22)))
+            .overlay(Capsule().stroke(color))
+    }
+}
+
+extension Color {
+    /// A color from six hex digits, such as GitHub gives for labels.
+    init?(hex: String) {
+        guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+        self.init(red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
 }
 
