@@ -116,7 +116,7 @@ struct Herdr: Sendable {
             _ = try? await call(["tab", "focus", tab.tabID])
         }
         await MainActor.run {
-            NSRunningApplication.runningApplications(withBundleIdentifier: "dev.herdr.app").first?.activate()
+            _ = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.herdr.app").first?.activate()
         }
     }
 
