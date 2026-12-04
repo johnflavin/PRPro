@@ -162,6 +162,12 @@ enum Mailbox: Hashable, Sendable {
 
     static let fixed: [Mailbox] = [.watching, .other, .ignored, .archive, .all]
 
+    /// Whether every pull request in the list is in one repository.
+    var isRepo: Bool {
+        if case .repo = self { return true }
+        return false
+    }
+
     var title: String {
         switch self {
         case .watching: "Watching"
@@ -231,6 +237,23 @@ enum ListFilter: String, CaseIterable, Identifiable, Sendable {
         case .all: true
         case .mine: item.isMine
         case .reviewing: item.isReviewing
+        }
+    }
+}
+
+/// How a list is ordered.
+enum ListSort: String, CaseIterable, Identifiable, Sendable {
+    /// Most recently active first.
+    case activity
+    /// Newest first, grouped by repository when the list spans several.
+    case number
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .activity: "Recent Activity"
+        case .number: "Number"
         }
     }
 }

@@ -144,18 +144,14 @@ struct PRListView: View {
         @Bindable var model = model
         let items = model.visible
         List(selection: $model.selection) {
-            ForEach(items) { item in
-                PRRow(item: item, showWatched: model.mailbox != .watching)
-                    .tag(item.id)
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            model.setUnread(item.id, !item.unread)
-                        } label: {
-                            Label(item.unread ? "Read" : "Unread", systemImage: item.unread ? "envelope.open" : "envelope.badge")
-                        }
-                        .tint(.blue)
+            if model.sort == .number && !model.mailbox.isRepo {
+                ForEach(Self.byRepository(items), id: \.repo) { group in
+                    Section(group.repo) {
+                        ForEach(group.items) { row($0) }
                     }
-                    .contextMenu { PRMenuItems(item: item) }
+                }
+            } else {
+                ForEach(items) { row($0) }
             }
         }
         .overlay {
@@ -170,13 +166,44 @@ struct PRListView: View {
                         ForEach(ListFilter.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.inline)
+                    Picker("Sort By", selection: $model.sort) {
+                        ForEach(ListSort.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.inline)
                 } label: {
-                    Label("Filter", systemImage: model.filter == .all
+                    Label("Filter and Sort", systemImage: model.filter == .all
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
-                .help("Filter")
+                .help("Filter and sort")
             }
         }
+    }
+
+    private func row(_ item: TrackedPR) -> some View {
+        PRRow(item: item, showWatched: model.mailbox != .watching)
+            .tag(item.id)
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button {
+                    model.setUnread(item.id, !item.unread)
+                } label: {
+                    Label(item.unread ? "Read" : "Unread", systemImage: item.unread ? "envelope.open" : "envelope.badge")
+                }
+                .tint(.blue)
+            }
+            .contextMenu { PRMenuItems(item: item) }
+    }
+
+    /// Runs of pull requests in the same repository, from a list sorted by repository.
+    private static func byRepository(_ items: [TrackedPR]) -> [(repo: String, items: [TrackedPR])] {
+        var groups: [(repo: String, items: [TrackedPR])] = []
+        for item in items {
+            if let last = groups.last, last.repo.caseInsensitiveCompare(item.pr.key.slug) == .orderedSame {
+                groups[groups.count - 1].items.append(item)
+            } else {
+                groups.append((item.pr.key.slug, [item]))
+            }
+        }
+        return groups
     }
 
     @ViewBuilder

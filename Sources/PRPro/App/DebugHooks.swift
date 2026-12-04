@@ -15,6 +15,7 @@ enum DebugHooks {
                 if let box = info["mailbox"].flatMap(Mailbox.init(rawValue:)) { model.mailbox = box }
                 if let filter = info["filter"].flatMap(ListFilter.init(rawValue:)) { model.filter = filter }
                 if let text = info["search"] { model.searchText = text }
+                if let sort = info["sort"].flatMap(ListSort.init(rawValue:)) { model.sort = sort }
                 if let tab = info["detailTab"].flatMap(DetailTab.init(rawValue:)) { model.detailTab = tab }
                 if let id = info["markUnread"] { model.setUnread(id, true) }
                 if let id = info["markRead"] { model.setUnread(id, false) }

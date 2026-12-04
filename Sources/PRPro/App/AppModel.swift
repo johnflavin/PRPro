@@ -62,6 +62,15 @@ final class AppModel {
         didSet { UserDefaults.standard.set(filter.rawValue, forKey: "filter") }
     }
     var searchText = ""
+    /// Each list's order other than by activity, by mailbox.
+    private var sorts = UserDefaults.standard.dictionary(forKey: "listSorts") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(sorts, forKey: "listSorts") }
+    }
+    /// The current list's order.
+    var sort: ListSort {
+        get { sorts[mailbox.rawValue].flatMap(ListSort.init(rawValue:)) ?? .activity }
+        set { sorts[mailbox.rawValue] = newValue == .activity ? nil : newValue.rawValue }
+    }
     var selection: String? = UserDefaults.standard.string(forKey: "selection") {
         didSet {
             guard selection != oldValue else { return }
@@ -138,13 +147,18 @@ final class AppModel {
         tracked.values.filter { mailbox.contains($0) }.sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 
-    /// The pull requests shown in the list: those in the mailbox that pass the filter and search.
+    /// The pull requests shown in the list, in order: those in the mailbox that pass the filter and search.
     var visible: [TrackedPR] {
         let words = searchText.lowercased().split(separator: " ").map(String.init)
-        return items(in: mailbox).filter { item in
+        let shown = items(in: mailbox).filter { item in
             guard filter.contains(item) else { return false }
             let text = "\(item.pr.title) \(item.pr.key.slug) #\(item.pr.key.number) \(item.pr.author)".lowercased()
             return words.allSatisfy { text.contains($0) }
+        }
+        guard sort == .number else { return shown }
+        return shown.sorted { a, b in
+            let (repoA, repoB) = (a.pr.key.slug.lowercased(), b.pr.key.slug.lowercased())
+            return repoA == repoB ? a.pr.key.number > b.pr.key.number : repoA < repoB
         }
     }
 
