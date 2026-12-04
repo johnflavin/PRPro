@@ -505,7 +505,7 @@ private struct PRNode: Decodable {
         return result
     }
 
-    /// The latest activity not by a bot, and when someone other than the viewer or a bot last did something.
+    /// The latest activity not by a bot, and when someone other than the viewer or a bot last did something other than merge.
     private static func activity(_ nodes: [ActivityNode], isViewer: (String?) -> Bool) -> (Activity?, Date?) {
         var entries: [Activity] = []
         for node in nodes {
@@ -551,7 +551,7 @@ private struct PRNode: Decodable {
             entries.append(Activity(kind: kind, actor: actor.login, at: at, excerpt: text.map { String($0.prefix(160)) }))
         }
         let latest = entries.max { $0.at < $1.at }
-        let others = entries.filter { !isViewer($0.actor) }.map(\.at).max()
+        let others = entries.filter { !isViewer($0.actor) && $0.kind != .merged }.map(\.at).max()
         return (latest, others)
     }
 }
