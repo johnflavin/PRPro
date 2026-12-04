@@ -102,7 +102,7 @@ struct PRStatus: Codable, Hashable, Sendable {
     var comments = 0
     /// The latest activity, not counting bots.
     var activity: Activity?
-    /// When someone other than me or a bot last did something, not counting merges. Newer activity makes the pull request unread.
+    /// When someone other than me or a bot last did something, not counting merging or closing. Newer activity makes the pull request unread.
     var othersActivityAt: Date?
     /// When my review was last requested, by name or through a team.
     var lastRequestAt: Date?
