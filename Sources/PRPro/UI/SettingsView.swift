@@ -35,6 +35,11 @@ private struct GeneralSettings: View {
                     ForEach(AppSettings.pollChoices, id: \.self) { Text(AppSettings.pollLabel($0)).tag($0) }
                 }
                 Toggle("Show notifications", isOn: $model.settings.notify)
+                Picker("Remove merged and closed pull requests", selection: $model.settings.archiveDays) {
+                    ForEach(AppSettings.archiveDayChoices, id: \.self) { days in
+                        Text(days == 0 ? "Immediately" : "After \(days) days").tag(days)
+                    }
+                }
             } footer: {
                 Text("What to review automatically, and what happens to finished reviews, is in Reviews.")
                     .font(.callout)
@@ -153,7 +158,7 @@ private struct LocalSettings: View {
             } header: {
                 Text("Command-line tools")
             } footer: {
-                Text("Reviews run `claude -p` with your normal Claude login, so they use your subscription rather than API billing. The agent can read only the pull request's checkout and the context files Review Desk writes for it.")
+                Text("Reviews run `claude -p` with your normal Claude login, so they use your subscription rather than API billing. The agent can read only the pull request's checkout and the context files PRPro writes for it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -222,7 +227,7 @@ private struct GitHubSettings: View {
             switch model.settings.githubAuth {
             case .ghCLI:
                 Section {
-                    Label("Review Desk is using the same token as `gh`, which can usually do anything your account can, in every organization you belong to. Personal access tokens can be limited to what Review Desk needs.",
+                    Label("PRPro is using the same token as `gh`, which can usually do anything your account can, in every organization you belong to. Personal access tokens can be limited to what PRPro needs.",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     TextField("gh", text: $model.settings.ghPath, prompt: Text(Tools.locate("gh") ?? "Not found"))
@@ -241,10 +246,10 @@ private struct GitHubSettings: View {
                 }
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("A fine-grained token covers one organization or account. Add one for each organization whose pull requests you review or watch, with that organization as its owner. A token with no owner is used for everything else.")
+                        Text("A fine-grained token covers one organization or account. Add one for each organization whose pull requests you review or follow, with that organization as its owner. A token with no owner is used for everything else.")
                         Text("Each token needs **Pull requests: Read and write**, to read pull requests and post reviews, and **Contents: Read**, to fetch the code, on the repositories you review. The Create link fills these in. Some organizations must approve a token before it works.")
-                        Text("Review Desk only finds review requests in repositories a token can see. Test shows how many it finds.")
-                        Text("A [classic token](https://github.com/settings/tokens/new?scopes=repo&description=Review%20Desk) with the `repo` scope covers every organization at once, but grants much broader access.")
+                        Text("PRPro only finds review requests in repositories a token can see. Test shows how many it finds.")
+                        Text("A [classic token](https://github.com/settings/tokens/new?scopes=repo&description=PRPro) with the `repo` scope covers every organization at once, but grants much broader access.")
                     }
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -315,11 +320,12 @@ private struct TokenRow: View {
         let owner = entry.owner.trimmingCharacters(in: .whitespaces)
         var components = URLComponents(string: "https://github.com/settings/personal-access-tokens/new")!
         components.queryItems = [
-            URLQueryItem(name: "name", value: owner.isEmpty ? "Review Desk" : "Review Desk (\(owner))"),
-            URLQueryItem(name: "description", value: "Lets Review Desk read pull requests and post reviews."),
+            URLQueryItem(name: "name", value: owner.isEmpty ? "PRPro" : "PRPro (\(owner))"),
+            URLQueryItem(name: "description", value: "Lets PRPro read pull requests and post reviews."),
             URLQueryItem(name: "expires_in", value: "90"),
             URLQueryItem(name: "pull_requests", value: "write"),
             URLQueryItem(name: "contents", value: "read"),
+            URLQueryItem(name: "statuses", value: "read"),
         ] + (owner.isEmpty ? [] : [URLQueryItem(name: "target_name", value: owner)])
         return components.url!
     }

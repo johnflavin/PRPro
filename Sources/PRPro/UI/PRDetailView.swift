@@ -1,95 +1,213 @@
 import SwiftUI
 
-struct PRDetailView: View {
-    let item: PRItem
+struct DetailView: View {
+    let item: TrackedPR
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PRHeader(item: item)
-            if item.section == .ignored {
-                Banner(icon: "eye.slash",
-                       text: item.requested ? "You're ignoring this request. It comes back if you're asked to review again."
-                                            : "You're ignoring this pull request. It comes back if your review is requested.",
-                       tint: .secondary) {
-                    Button("Stop Ignoring") { model.stopIgnoring(item.id) }
-                }
-            }
-            if item.outdated, let latest = item.latest, !latest.status.isActive {
-                Banner(icon: "arrow.triangle.2.circlepath",
-                       text: "New commits were pushed after this review (reviewed \(latest.pr.headSha.prefix(7)), now \(item.pr.headSha.prefix(7))).",
-                       tint: .blue) {
-                    ReviewAgainButton(pr: item.pr)
-                }
-            }
+            DetailHeader(item: item)
+            DetailTabs(item: item)
             Divider()
-            content
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if let review = item.latest {
-            switch review.status {
-            case .queued, .preparing, .running:
-                RunningView(review: review)
-            case .drafted, .posting:
-                if let binding = model.binding(for: review.id) {
-                    DraftEditor(review: binding)
-                }
-            case .pending, .posted, .dismissed:
-                FinishedView(review: review, pr: item.pr)
-            case .failed:
-                FailedView(review: review, pr: item.pr)
+            switch model.detailTab {
+            case .conversation:
+                ConversationView(item: item)
+            case .review:
+                ReviewPane(item: item)
             }
-        } else {
-            StartReviewView(pr: item.pr, ignorable: item.canIgnore && !item.ignored, removable: item.source == .added)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .toolbar { DetailToolbar(item: item) }
+    }
+}
+
+/// Actions on the selected pull request, above the detail column.
+struct DetailToolbar: ToolbarContent {
+    let item: TrackedPR?
+    @Environment(AppModel.self) private var model
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup {
+            let watching = item?.attention == .watching
+            let ignored = item?.attention == .ignored
+            let unread = item?.unread ?? false
+            Toggle(isOn: Binding(get: { watching }, set: { _ in if let item { model.toggleWatching(item.id) } })) {
+                Label(watching ? "Stop Watching" : "Watch", systemImage: watching ? "star.fill" : "star")
+            }
+            .help(watching ? "Stop watching" : "Watch")
+            .disabled(item == nil)
+            Toggle(isOn: Binding(get: { ignored }, set: { _ in if let item { model.toggleIgnored(item.id) } })) {
+                Label(ignored ? "Stop Ignoring" : "Ignore", systemImage: "eye.slash")
+            }
+            .help(ignored ? "Stop ignoring" : "Ignore")
+            .disabled(item == nil)
+            Button {
+                if let item { model.setUnread(item.id, !unread) }
+            } label: {
+                Label(unread ? "Mark as Read" : "Mark as Unread", systemImage: unread ? "envelope.open" : "envelope.badge")
+            }
+            .help(unread ? "Mark as read" : "Mark as unread")
+            .disabled(item == nil)
+        }
+        ToolbarItemGroup {
+            Button {
+                model.detailTab = .review
+            } label: {
+                Label("Review with Claude", systemImage: "sparkles")
+            }
+            .help("Review with Claude")
+            .disabled(item?.isOpen != true)
+            Button {
+                if let item { NSWorkspace.shared.open(item.pr.key.webURL) }
+            } label: {
+                Label("Open on GitHub", systemImage: "arrow.up.forward.app")
+            }
+            .help("Open on GitHub")
+            .disabled(item == nil)
         }
     }
 }
 
-struct PRHeader: View {
-    let item: PRItem
+struct DetailHeader: View {
+    let item: TrackedPR
 
     var body: some View {
         let pr = item.pr
         VStack(alignment: .leading, spacing: 6) {
-            Text(pr.title)
-                .font(.title2.weight(.semibold))
-                .textSelection(.enabled)
-            FlowLayout(spacing: 12, lineSpacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(pr.title)
+                    .font(.title2.weight(.semibold))
+                    .textSelection(.enabled)
+                    .lineLimit(3)
+                StateChip(item: item)
+            }
+            HStack(spacing: 4) {
                 Link(destination: pr.key.webURL) {
-                    Text(pr.key.id).font(.callout.monospaced())
+                    Text("\(pr.key.slug) #\(String(pr.key.number))").font(.callout.monospaced())
+                        .lineLimit(1)
                 }
-                Text("@\(pr.author)")
-                Text("\(pr.baseRef) ← \(pr.headRef)")
-                    .font(.callout.monospaced())
+                .layoutPriority(1)
+                Text("· \(pr.author) wants to merge into \(pr.baseRef) from \(pr.headRef)")
                     .lineLimit(1)
                     .truncationMode(.middle)
-                HStack(spacing: 4) {
-                    Text("+\(pr.additions)").foregroundStyle(.green)
-                    Text("−\(pr.deletions)").foregroundStyle(.red)
-                    Text("in \(pr.changedFiles) file\(pr.changedFiles == 1 ? "" : "s")")
-                }
-                if pr.isDraft { Pill(text: "Draft PR") }
-                switch item.source {
-                case .requested?:
-                    Pill(text: pr.requestedDirectly ? "Requested from you" : "Requested from \(pr.requestedTeams.first ?? "your team")",
-                         tint: pr.requestedDirectly ? .blue : .secondary)
-                case .watched?:
-                    Pill(text: "Watching")
-                case .added?:
-                    Pill(text: "Added by you")
-                case nil:
-                    EmptyView()
-                }
             }
             .font(.callout)
             .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct StateChip: View {
+    let item: TrackedPR
+
+    var body: some View {
+        let (text, tint): (String, Color) = switch item.status.state {
+        case .merged: ("Merged", .purple)
+        case .closed: ("Closed", .red)
+        case .open: item.pr.isDraft ? ("Draft", .secondary) : ("Open", .green)
+        }
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(tint.opacity(0.8)))
+            .fixedSize()
+    }
+}
+
+struct DetailTabs: View {
+    let item: TrackedPR
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 18) {
+            tab("Conversation", .conversation)
+            tab("Claude Review", .review, badge: reviewBadge)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var reviewBadge: String? {
+        switch model.latestReview(item.id)?.status {
+        case .queued?, .preparing?, .running?: "Running"
+        case .drafted?: "Draft"
+        case .pending?: "Pending"
+        default: nil
+        }
+    }
+
+    private func tab(_ title: String, _ value: DetailTab, badge: String? = nil) -> some View {
+        let selected = model.detailTab == value
+        return Button {
+            model.detailTab = value
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).fontWeight(.semibold)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                }
+            }
+            .foregroundStyle(selected ? .primary : .secondary)
+            .padding(.vertical, 6)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(selected ? Color.accentColor : .clear).frame(height: 2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Claude's review of the pull request: starting one, following it, and the draft it wrote.
+struct ReviewPane: View {
+    let item: TrackedPR
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let review = model.latestReview(item.id)
+        VStack(alignment: .leading, spacing: 0) {
+            if let review, review.pr.headSha != item.pr.headSha, !review.status.isActive, item.isOpen {
+                Banner(icon: "arrow.triangle.2.circlepath",
+                       text: "New commits were pushed after this review (reviewed \(review.pr.headSha.prefix(7)), now \(item.pr.headSha.prefix(7))).",
+                       tint: .blue) {
+                    ReviewAgainButton(pr: item.pr)
+                }
+                Divider()
+            }
+            if let review {
+                switch review.status {
+                case .queued, .preparing, .running:
+                    RunningView(review: review)
+                case .drafted, .posting:
+                    if let binding = model.binding(for: review.id) {
+                        DraftEditor(review: binding)
+                    }
+                case .pending, .posted, .dismissed:
+                    FinishedView(review: review, pr: item.pr)
+                case .failed:
+                    FailedView(review: review, pr: item.pr)
+                }
+            } else if item.isOpen {
+                ScrollView {
+                    ReviewLauncher(pr: item.pr)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ContentUnavailableView("No Review", systemImage: "sparkles",
+                                       description: Text("Claude didn't review this pull request."))
+            }
+        }
     }
 }
 
@@ -97,8 +215,6 @@ struct PRHeader: View {
 struct ReviewLauncher: View {
     let pr: PullRequest
     var buttonLabel = "Start Review"
-    var ignorable = false
-    var removable = false
     var onStart: (() -> Void)?
 
     @Environment(AppModel.self) private var model
@@ -178,13 +294,6 @@ struct ReviewLauncher: View {
                     onStart?()
                 }
                 .buttonStyle(.borderedProminent)
-                if ignorable {
-                    Button("Ignore") { model.ignore(pr) }
-                        .help("Hide this pull request until you're asked to review it again")
-                }
-                if removable {
-                    Button("Remove from List") { model.removeAdded(pr.id) }
-                }
                 if chosen != nil && chosen != defaults {
                     Button("Use Settings") { chosen = nil }
                         .help("Go back to the settings for \(pr.key.slug)")
@@ -214,30 +323,6 @@ struct ReviewAgainButton: View {
                     .padding(16)
                     .frame(width: 520)
             }
-    }
-}
-
-struct StartReviewView: View {
-    let pr: PullRequest
-    var ignorable = false
-    var removable = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                ReviewLauncher(pr: pr, ignorable: ignorable, removable: removable)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Description").font(.subheadline).foregroundStyle(.secondary)
-                    if pr.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("No description.").foregroundStyle(.secondary)
-                    } else {
-                        MarkdownPreview(text: pr.body, repo: pr.key.slug, html: pr.bodyHTML)
-                    }
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

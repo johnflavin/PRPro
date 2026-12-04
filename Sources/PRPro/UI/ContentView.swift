@@ -1,0 +1,380 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 320)
+        } content: {
+            PRListView()
+                .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 520)
+        } detail: {
+            if let id = model.selection, let item = model.tracked[id] {
+                DetailView(item: item)
+                    .id(item.id)
+            } else {
+                ContentUnavailableView("No Pull Request Selected", systemImage: "arrow.triangle.pull")
+                    .toolbar { DetailToolbar(item: nil) }
+            }
+        }
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search")
+        .sheet(isPresented: $model.showingAddPR) {
+            AddPullRequestSheet()
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+struct SidebarView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let selection = Binding<Mailbox?>(get: { model.mailbox }, set: { if let box = $0 { model.mailbox = box } })
+        List(selection: selection) {
+            Section("Pull Requests") {
+                ForEach(Mailbox.fixed, id: \.self) { box in
+                    row(box)
+                }
+            }
+            Section {
+                ForEach(model.settings.repos.keys.sorted { $0.lowercased() < $1.lowercased() }, id: \.self) { slug in
+                    row(.repo(slug))
+                }
+            } header: {
+                HStack {
+                    Text("Repositories")
+                    Spacer()
+                    SettingsLink {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add a repository in Settings")
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            PollStatusBar()
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    model.showingAddPR = true
+                } label: {
+                    Label("Add Pull Request", systemImage: "plus")
+                }
+                .help("Add a pull request")
+            }
+        }
+    }
+
+    private func row(_ box: Mailbox) -> some View {
+        let unread = box == .archive ? 0 : model.unreadCount(box)
+        return Label {
+            Text(box.title).lineLimit(1).truncationMode(.middle)
+        } icon: {
+            Image(systemName: box.systemImage)
+        }
+        .badge(unread)
+        .tag(box)
+    }
+}
+
+struct PollStatusBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.isPolling {
+                ProgressView().controlSize(.mini)
+            }
+            if let error = model.pollError {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(error).lineLimit(2).help(error)
+            } else if let last = model.lastPoll {
+                TimelineView(.periodic(from: last, by: 60)) { context in
+                    Text("Checked \(Self.elapsed(since: last, now: context.date))")
+                        .lineLimit(1)
+                }
+            } else {
+                Text(model.isPolling ? "Checking GitHub…" : "Not checked yet")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    static func elapsed(since date: Date, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        switch minutes {
+        case ..<1: return "just now"
+        case 1: return "1 minute ago"
+        case ..<60: return "\(minutes) minutes ago"
+        case ..<120: return "1 hour ago"
+        default: return "\(minutes / 60) hours ago"
+        }
+    }
+}
+
+// MARK: - List
+
+struct PRListView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let items = model.visible
+        List(selection: $model.selection) {
+            ForEach(items) { item in
+                PRRow(item: item, showWatched: model.mailbox != .watching)
+                    .tag(item.id)
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        Button {
+                            model.setUnread(item.id, !item.unread)
+                        } label: {
+                            Label(item.unread ? "Read" : "Unread", systemImage: item.unread ? "envelope.open" : "envelope.badge")
+                        }
+                        .tint(.blue)
+                    }
+                    .contextMenu { PRMenuItems(item: item) }
+            }
+        }
+        .overlay {
+            if items.isEmpty { emptyState }
+        }
+        .navigationTitle(model.mailbox.title)
+        .navigationSubtitle(model.filter == .all ? "" : model.filter.label)
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("Show", selection: $model.filter) {
+                        ForEach(ListFilter.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Filter", systemImage: model.filter == .all
+                          ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .help("Filter")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if model.lastPoll == nil && model.tracked.isEmpty {
+            ContentUnavailableView {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Checking GitHub…")
+                }
+            }
+        } else if !model.searchText.isEmpty {
+            ContentUnavailableView.search(text: model.searchText)
+        } else {
+            ContentUnavailableView("Nothing Here", systemImage: model.mailbox.systemImage)
+        }
+    }
+}
+
+struct PRMenuItems: View {
+    let item: TrackedPR
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button(item.unread ? "Mark as Read" : "Mark as Unread") { model.setUnread(item.id, !item.unread) }
+        Divider()
+        Button(item.attention == .watching ? "Stop Watching" : "Watch") { model.toggleWatching(item.id) }
+        Button(item.attention == .ignored ? "Stop Ignoring" : "Ignore") { model.toggleIgnored(item.id) }
+        if item.reasons.contains(.added) {
+            Button("Remove from List") { model.removeAdded(item.id) }
+        }
+        Divider()
+        Button("Open on GitHub") { NSWorkspace.shared.open(item.pr.key.webURL) }
+        Button("Copy Link") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.pr.key.webURL.absoluteString, forType: .string)
+        }
+    }
+}
+
+struct PRRow: View {
+    let item: TrackedPR
+    var showWatched = false
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let state = PRDisplayState(item, review: model.latestReview(item.id), viewer: model.viewer)
+        HStack(alignment: .top, spacing: 6) {
+            Circle()
+                .fill(item.unread ? Color.accentColor : .clear)
+                .frame(width: 8, height: 8)
+                .padding(.top, 5)
+                .accessibilityLabel(item.unread ? "Unread" : "")
+            state.icon
+                .frame(width: 16)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(item.pr.title)
+                        .fontWeight(item.unread ? .semibold : .regular)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(Self.shortTime(item.lastActivityAt))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                HStack(spacing: 4) {
+                    if showWatched && item.attention == .watching {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.yellow)
+                            .accessibilityLabel("Watching")
+                    }
+                    Text("\(item.pr.key.repo) #\(String(item.pr.key.number)) · \(state.text)")
+                        .lineLimit(1)
+                }
+                .font(.caption)
+                Text(state.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// The time today, the day this week, or the date.
+    static func shortTime(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        if let days = calendar.dateComponents([.day], from: date, to: Date()).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.wide))
+        }
+        if calendar.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return date.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return date.formatted(date: .numeric, time: .omitted)
+    }
+}
+
+/// How a pull request's state is shown in the list.
+struct PRDisplayState {
+    var symbol: String
+    var color: Color
+    var text: String
+    var detail: String
+
+    init(_ item: TrackedPR, review: Review?, viewer: String) {
+        let status = item.status
+        let mine = item.isMine
+        let myReview = status.reviewers.first { $0.login.caseInsensitiveCompare(viewer) == .orderedSame }
+        detail = status.activity?.summary(viewer: viewer) ?? "Opened by \(item.pr.author)"
+        switch (status.state, review?.status) {
+        case (.merged, _):
+            (symbol, color, text) = ("arrow.triangle.merge", .purple, "Merged")
+        case (.closed, _):
+            (symbol, color, text) = ("xmark.circle", .red, "Closed")
+        case (_, .queued?), (_, .preparing?), (_, .running?):
+            (symbol, color, text) = ("ellipsis.circle", .secondary, "Claude is reviewing")
+        case (_, .drafted?):
+            (symbol, color, text) = ("doc.text", .orange, "Claude's draft is ready")
+        case (_, .pending?):
+            (symbol, color, text) = ("paperplane", .blue, "Your review is pending")
+        default:
+            if item.pr.isDraft {
+                (symbol, color, text) = ("circle.dashed", .secondary, "Draft")
+            } else if !mine && myReview?.state == "REQUESTED" {
+                (symbol, color, text) = ("eye", .blue, "Your review is requested")
+            } else if status.reviewDecision == "CHANGES_REQUESTED" {
+                (symbol, color, text) = ("exclamationmark.circle", .red, "Changes requested")
+            } else if status.reviewDecision == "APPROVED" {
+                (symbol, color, text) = ("checkmark.circle", .green, "Approved")
+            } else if status.reviewDecision == "REVIEW_REQUIRED" {
+                (symbol, color, text) = ("clock", .orange, "Review required")
+            } else if status.reviewers.contains(where: { $0.state == "COMMENTED" }) {
+                (symbol, color, text) = ("text.bubble", .secondary, "Reviewed")
+            } else {
+                (symbol, color, text) = ("arrow.triangle.pull", .green, "Open")
+            }
+        }
+        if status.state == .open, status.checks == "FAILURE" || status.checks == "ERROR" {
+            text += " · checks failing"
+        } else if status.state == .open, status.mergeable == "CONFLICTING" {
+            text += " · conflicts"
+        }
+    }
+
+    var icon: some View {
+        Image(systemName: symbol)
+            .foregroundStyle(color)
+            .help(text)
+    }
+}
+
+/// Adds a pull request that isn't listed otherwise.
+struct AddPullRequestSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var adding = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add a Pull Request").font(.headline)
+            Text("Track any pull request, whether or not it involves you. It goes in Watching.")
+                .foregroundStyle(.secondary)
+            TextField("Pull request", text: $text, prompt: Text("Pull request URL or owner/repo#123"))
+                .labelsHidden()
+                .onSubmit(add)
+                .onChange(of: text) { problem = nil }
+            if let problem {
+                Text(problem)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if adding { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add", action: add)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(PRKey(text) == nil || adding)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear {
+            if let copied = NSPasteboard.general.string(forType: .string), copied.contains("github.com/"),
+               copied.contains("/pull/"), PRKey(copied) != nil {
+                text = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    private func add() {
+        guard PRKey(text) != nil, !adding else { return }
+        adding = true
+        Task {
+            do {
+                try await model.addPullRequest(text)
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+            }
+            adding = false
+        }
+    }
+}

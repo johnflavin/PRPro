@@ -10,7 +10,7 @@ enum PRKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .direct: "Requested from me"
         case .team: "Requested from my team"
-        case .other: "Other pull requests"
+        case .other: "Others in followed repositories"
         }
     }
 
@@ -22,26 +22,11 @@ enum PRKind: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var arrivalKey: WritableKeyPath<ReviewPolicy, Arrival?> {
+    var startKey: WritableKeyPath<ReviewPolicy, Attention?> {
         switch self {
-        case .direct: \.arrivalDirect
-        case .team: \.arrivalTeam
-        case .other: \.arrivalOther
-        }
-    }
-}
-
-/// What to do with a pull request when it first appears.
-enum Arrival: String, Codable, CaseIterable, Identifiable, Sendable {
-    case unread, read, ignore
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .unread: "Show as new"
-        case .read: "Show as read"
-        case .ignore: "Ignore"
+        case .direct: \.startDirect
+        case .team: \.startTeam
+        case .other: \.startOther
         }
     }
 }
@@ -152,16 +137,17 @@ struct Limit: Codable, Equatable, Sendable {
 /// Review settings for all repositories, an organization or a repository. A nil value is inherited from
 /// the less specific level.
 struct ReviewPolicy: Codable, Equatable, Sendable {
-    /// List every open pull request, not only those requesting my review. Organizations and repositories only.
-    var watch: Bool?
-    var watchingSince: Date?
+    /// List every open pull request. Organizations and repositories only.
+    var follow: Bool?
+    var followingSince: Date?
 
     var autoReviewDirect: Bool?
     var autoReviewTeam: Bool?
     var autoReviewOther: Bool?
-    var arrivalDirect: Arrival?
-    var arrivalTeam: Arrival?
-    var arrivalOther: Arrival?
+    /// Where a pull request goes when it first appears.
+    var startDirect: Attention?
+    var startTeam: Attention?
+    var startOther: Attention?
     var skipDraftPRs: Bool?
     var reReviewOnPush: Bool?
 
@@ -183,7 +169,7 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
 
     static let builtIn = ReviewPolicy(
         autoReviewDirect: false, autoReviewTeam: false, autoReviewOther: false,
-        arrivalDirect: .unread, arrivalTeam: .unread, arrivalOther: .unread,
+        startDirect: .watching, startTeam: .other, startOther: .other,
         skipDraftPRs: true, reReviewOnPush: false,
         model: "opus", effort: "high",
         budget: Limit(on: true, value: 5), timeLimit: Limit(on: true, value: 30),
@@ -203,8 +189,8 @@ struct EffectivePolicy: Sendable {
         preconditionFailure("ReviewPolicy.builtIn has no value for \(key)")
     }
 
-    var watched: Bool { layers.last { $0.watch != nil }?.watch ?? false }
-    var watchingSince: Date? { layers.last { $0.watch != nil }?.watchingSince }
+    var followed: Bool { layers.last { $0.follow != nil }?.follow ?? false }
+    var followingSince: Date? { layers.last { $0.follow != nil }?.followingSince }
 
     var instructions: String {
         layers.compactMap { $0.instructions?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -213,7 +199,7 @@ struct EffectivePolicy: Sendable {
     }
 
     func autoReview(_ kind: PRKind) -> Bool { self[kind.autoReviewKey] }
-    func arrival(_ kind: PRKind) -> Arrival { self[kind.arrivalKey] }
+    func start(_ kind: PRKind) -> Attention { self[kind.startKey] }
 
     func completion(automatic: Bool) -> Completion {
         automatic ? self[\.afterAuto].resolve(manual: self[\.afterManual]) : self[\.afterManual]
@@ -271,8 +257,10 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable, Sendable {
 struct AppSettings: Codable, Equatable, Sendable {
     /// Zero means only when asked.
     var pollMinutes: Double = 5
-    /// Watched pull requests not updated in this many days aren't listed. Zero lists them all.
+    /// Pull requests I follow or have reviewed aren't listed unless updated within this many days. Zero lists them all.
     var watchDays = 30
+    /// How long merged and closed pull requests stay in the Archive.
+    var archiveDays = 30
     var maxConcurrent = 2
     var notify = true
     var appearance: AppearanceMode = .system
@@ -281,7 +269,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var githubTokens: [TokenEntry] = []
 
     var repoRoots: [String] = AppSettings.defaultRepoRoots
-    var cloneDir = "~/Library/Application Support/ReviewDesk/clones"
+    var cloneDir = "~/Library/Application Support/PRPro/clones"
     var claudePath = ""
     var ghPath = ""
 
@@ -294,6 +282,7 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     static let pollChoices: [Double] = [0, 1, 2, 5, 10, 15, 30, 60]
     static let watchDayChoices = [7, 14, 30, 90, 0]
+    static let archiveDayChoices = [0, 7, 30, 90]
 
     static func pollLabel(_ minutes: Double) -> String {
         switch minutes {
@@ -318,7 +307,7 @@ struct AppSettings: Codable, Equatable, Sendable {
            let legacy = try? JSONDecoder().decode(LegacySettings.self, from: data) {
             settings.reviewDefaults = legacy.policy
         }
-        settings.recordWatchStarts()
+        settings.recordFollowStarts()
         return settings
     }
 }
@@ -369,23 +358,23 @@ extension AppSettings {
         } else {
             orgs[orgKey(scope) ?? scope] = policy
         }
-        recordWatchStarts()
+        recordFollowStarts()
     }
 
     /// Owners and repositories whose open pull requests are all listed.
-    var watchedScopes: [String] {
-        let owners = orgs.filter { $0.value.watch == true }.map(\.key)
+    var followedScopes: [String] {
+        let owners = orgs.filter { $0.value.follow == true }.map(\.key)
         let repos = repos.keys.filter { slug in
-            policy(for: slug).watched && !owners.contains { $0.caseInsensitiveCompare(Self.owner(of: slug)) == .orderedSame }
+            policy(for: slug).followed && !owners.contains { $0.caseInsensitiveCompare(Self.owner(of: slug)) == .orderedSame }
         }
         return owners.sorted() + repos.sorted()
     }
 
-    /// Notes when watching started, so only pull requests opened since then are reviewed automatically.
-    mutating func recordWatchStarts() {
+    /// Notes when following started, so pull requests opened before then aren't new, nor reviewed automatically.
+    mutating func recordFollowStarts() {
         func update(_ policy: inout ReviewPolicy) {
-            if policy.watch == true, policy.watchingSince == nil { policy.watchingSince = Date() }
-            if policy.watch != true, policy.watchingSince != nil { policy.watchingSince = nil }
+            if policy.follow == true, policy.followingSince == nil { policy.followingSince = Date() }
+            if policy.follow != true, policy.followingSince != nil { policy.followingSince = nil }
         }
         for key in orgs.keys { update(&orgs[key]!) }
         for key in repos.keys { update(&repos[key]!) }

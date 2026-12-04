@@ -17,13 +17,13 @@ enum Headless {
             switch args[0] {
             case "--list":
                 let github = GitHub(credentials: try await GitHubCredentials.resolve(settings))
-                let listing = try await github.listing(watch: settings.watchedScopes, days: settings.watchDays, added: [], known: [:])
-                print("Open pull requests for @\(listing.viewer):")
-                for pr in listing.requested + listing.watched {
-                    let kind = listing.requested.contains(pr) ? (pr.requestedDirectly ? "you  " : "team ") : "watch"
-                    print("  \(pr.key.id)\t\(kind)\t\(pr.headSha.prefix(8))\t\(pr.title)")
+                let result = try await github.search(follow: settings.followedScopes, days: settings.watchDays)
+                print("Open pull requests for @\(result.viewer):")
+                for (id, found) in result.found.sorted(by: { $0.key < $1.key }) {
+                    let reasons = found.reasons.map(\.rawValue).sorted().joined(separator: ",")
+                    print("  \(id)\t\(reasons)\t\(found.fetched.pr.title)")
                 }
-                for warning in listing.warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
+                for warning in result.warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
 
             case "--scan":
                 let found = await RepoLocator().scan(roots: settings.repoRoots + [settings.cloneDir])
@@ -65,7 +65,7 @@ enum Headless {
                     review.status = .drafted
                     review.finishedAt = Date()
                     Store.save([review] + Store.load("reviews.json", default: [Review]()), "reviews.json")
-                    print("Saved as a draft in Review Desk.")
+                    print("Saved as a draft in PRPro.")
                 } else if args.contains("--keep") {
                     print("Worktree kept. Continue with: cd '\(result.workspace.worktree)' && claude --resume \(review.sessionID ?? "")")
                 } else {
@@ -85,16 +85,16 @@ enum Headless {
     private static func printUsage() {
         print("""
             Usage:
-              ReviewDesk --list                     List open PRs requesting your review or in watched repositories
-              ReviewDesk --scan                     List local clones found in the configured folders
-              ReviewDesk --review <owner/repo#N|URL> [--model M] [--effort E] [--budget USD]
+              PRPro --list                     List the open PRs PRPro would track
+              PRPro --scan                     List local clones found in the configured folders
+              PRPro --review <owner/repo#N|URL> [--model M] [--effort E] [--budget USD]
                                   [--scope standard|bugs|thorough|security] [--voice colleague|terse|mentor]
                                   [--keep | --save]
                                                     Review a PR and print the draft. Never posts.
                                                     --keep leaves the worktree for `claude --resume`.
                                                     --save adds the draft to the app (quit the app first).
 
-            Set REVIEWDESK_TOKEN to use that GitHub token instead of the one configured in Settings.
+            Set PRPRO_TOKEN to use that GitHub token instead of the one configured in Settings.
             """)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 @main
 enum Main {
     static func main() {
+        Store.migrateFromReviewDesk()
         let args = Array(CommandLine.arguments.dropFirst())
         if let command = args.first, Headless.commands.contains(command) {
             Task {
@@ -11,6 +12,6 @@ enum Main {
             }
             dispatchMain()
         }
-        ReviewDeskApp.main()
+        PRProApp.main()
     }
 }

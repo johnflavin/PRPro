@@ -115,7 +115,7 @@ enum Discussion {
         \(message)
 
         ---
-        From Review Desk: the current draft of the review is below, including any edits I've made. Comments with "include": false are ones I've unchecked.
+        From PRPro: the current draft of the review is below, including any edits I've made. Comments with "include": false are ones I've unchecked.
 
         Answer my message above in `reply`. If it means the review should change (I asked for a change, I made a convincing case, or you changed your mind), also return `revised` with the complete updated draft. Keep the `id` of each comment you keep, and leave `id` out for new ones. Otherwise leave `revised` out. If you still think a point stands, say so and explain why rather than dropping it.
 
@@ -136,7 +136,7 @@ enum Discussion {
 
     /// A shell command that continues the review's session in a terminal, pointed at draft.json.
     static func terminalCommand(workspace: Workspace, session: String) -> String {
-        let prompt = "I want to talk through this review. The current draft, including my edits, is in \(workspace.draftPath). Review Desk shows that file and picks up changes to it, so edit it to change the draft, and keep each comment's id. Read it, then wait for my questions."
+        let prompt = "I want to talk through this review. The current draft, including my edits, is in \(workspace.draftPath). PRPro shows that file and picks up changes to it, so edit it to change the draft, and keep each comment's id. Read it, then wait for my questions."
         // --setting-sources user: use my settings but not any .claude settings or hooks the pull request adds.
         return "cd \(shellQuote(workspace.worktree)) && claude --resume \(session) --setting-sources user \(shellQuote(prompt))"
     }

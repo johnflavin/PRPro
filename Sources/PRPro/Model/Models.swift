@@ -50,11 +50,11 @@ struct PullRequest: Codable, Hashable, Sendable, Identifiable {
     /// The description as GitHub renders it.
     var bodyHTML: String? = nil
     var createdAt: Date? = nil
-    /// "open" or "closed".
+    /// "open", "closed" or "merged".
     var state: String? = nil
 
     var id: String { key.id }
-    var isOpen: Bool { state != "closed" }
+    var isOpen: Bool { state == nil || state == "open" }
 }
 
 enum ReviewStatus: String, Codable, Sendable {

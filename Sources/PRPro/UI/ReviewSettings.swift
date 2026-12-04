@@ -72,8 +72,8 @@ struct ReviewSettings: View {
         HStack {
             Label(title, systemImage: icon)
             Spacer()
-            if model.settings.ownPolicy(scope).watch == true {
-                Image(systemName: "eye").foregroundStyle(.secondary).help("Watching")
+            if model.settings.ownPolicy(scope).follow == true {
+                Image(systemName: "list.bullet").foregroundStyle(.secondary).help("Following")
             }
         }
         .tag(scope)
@@ -148,21 +148,21 @@ private struct PolicyForm: View {
                         }
                     }
                 } header: {
-                    Text("Watched pull requests")
+                    Text("Followed and reviewed pull requests")
                 } footer: {
-                    note("To list every open pull request in an organization or repository, not only those requesting your review, add it with + and turn on Watch.")
+                    note("Pull requests in organizations and repositories you follow, and those you've reviewed, are listed while they're open and recently updated. To follow an organization or repository, add it with + and turn on Follow.")
                 }
             } else {
                 Section {
                     // An organization has no less specific setting to follow.
-                    row("Watch", \.watch, inherited: parent.watched, inheritable: scope.contains("/")) {
-                        Toggle("Watch", isOn: $0).toggleStyle(.switch)
+                    row("Follow", \.follow, inherited: parent.followed, inheritable: scope.contains("/")) {
+                        Toggle("Follow", isOn: $0).toggleStyle(.switch)
                     }
                 } footer: {
-                    if effective.watched, let since = effective.watchingSince {
-                        note("Listing every open pull request, not only those requesting your review, except your own. Watching since \(since.formatted(date: .abbreviated, time: .shortened)).")
+                    if effective.followed, let since = effective.followingSince {
+                        note("Listing every open pull request, not only those requesting your review. Following since \(since.formatted(date: .abbreviated, time: .shortened)).")
                     } else {
-                        note("List every open pull request, not only those requesting your review, except your own.")
+                        note("List every open pull request, not only those requesting your review.")
                     }
                 }
             }
@@ -176,17 +176,21 @@ private struct PolicyForm: View {
             } header: {
                 Text("Review automatically")
             } footer: {
-                note("Other pull requests are those listed because you watch their organization or repository. Only those opened after you started watching are reviewed automatically.")
+                note("Only pull requests opened after you started following their organization or repository are reviewed automatically.")
             }
 
-            Section("When a pull request first appears") {
+            Section {
                 ForEach(PRKind.allCases) { kind in
-                    row(kind.label, kind.arrivalKey) { value in
+                    row(kind.label, kind.startKey) { value in
                         Picker(kind.label, selection: value) {
-                            ForEach(Arrival.allCases) { Text($0.label).tag($0) }
+                            ForEach(Attention.allCases.reversed()) { Text($0.label).tag($0) }
                         }
                     }
                 }
+            } header: {
+                Text("When a pull request first appears, put it in")
+            } footer: {
+                note("Your own pull requests, and those you add, always start in Watching.")
             }
 
             Section {

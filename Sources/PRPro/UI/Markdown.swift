@@ -165,7 +165,7 @@ private struct HTMLView: NSViewRepresentable {
     }
 }
 
-private enum MarkdownStyle {
+enum MarkdownStyle {
     static func document(_ body: String) -> String {
         """
         <!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">

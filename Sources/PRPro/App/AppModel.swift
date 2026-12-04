@@ -1,91 +1,31 @@
 import SwiftUI
 
-enum PRSection: Int, CaseIterable, Identifiable {
-    case drafts, pending, inProgress, toReview, added, watching, done, ignored
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .drafts: "Drafts to post"
-        case .pending: "Pending on GitHub"
-        case .inProgress: "Reviewing"
-        case .toReview: "Review requested"
-        case .added: "Added by you"
-        case .watching: "Watching"
-        case .done: "Done"
-        case .ignored: "Ignored"
-        }
-    }
-}
-
-/// Why an open pull request is listed.
-enum PRSource {
-    case requested, added, watched
-}
-
-/// A pull request in the sidebar: one that's listed, has a review here, or both.
-struct PRItem: Identifiable {
-    var pr: PullRequest
-    var latest: Review?
-    /// Nil when it's only here because of a review.
-    var source: PRSource?
-    var ignored = false
-    var unread = false
-
-    var id: String { pr.id }
-    var requested: Bool { source == .requested }
-    var kind: PRKind { requested ? (pr.requestedDirectly ? .direct : .team) : .other }
-
-    var outdated: Bool { latest.map { $0.pr.headSha != pr.headSha } ?? false }
-
-    /// Requested and watched pull requests can be ignored unless a review of them is running or waiting to be posted or submitted.
-    var canIgnore: Bool {
-        (source == .requested || source == .watched)
-            && (latest.map { !$0.status.isActive && !$0.status.isUnsent } ?? true)
-    }
-
-    private var openSection: PRSection? {
-        switch source {
-        case .requested?: .toReview
-        case .added?: .added
-        case .watched?: .watching
-        case nil: nil
-        }
-    }
-
-    var section: PRSection {
-        if ignored && canIgnore { return .ignored }
-        guard let latest else { return openSection ?? .done }
-        if latest.status.isActive { return .inProgress }
-        if latest.status == .drafted { return .drafts }
-        if latest.status == .pending { return .pending }
-        if let open = openSection, latest.status == .failed || outdated { return open }
-        return .done
-    }
-
-    var sortDate: Date { max(pr.updatedAt, latest?.createdAt ?? .distantPast) }
-}
-
-/// The last successful check of GitHub, shown at launch until a fresh check finishes.
-struct RequestedCache: Codable {
-    var viewer = ""
-    var checkedAt: Date?
-    var prs: [PullRequest] = []
-    var watched: [PullRequest] = []
-}
-
-/// Which listed pull requests have been seen in the list before, and which are new to me.
-struct Inbox: Codable {
-    /// "requested|id" or "watched|id".
-    var known: [String] = []
-    var unread: [String] = []
-}
-
 struct RepoEntry: Identifiable, Hashable {
     var slug: String
     var path: String
     var id: String { slug }
+}
+
+enum DetailTab: String {
+    case conversation, review
+}
+
+/// Lists kept by earlier versions, brought into the tracked pull requests by the first check.
+private struct LegacyLists {
+    var ignored: Set<String> = []
+    var added: [PRKey] = []
+    var unread: Set<String> = []
+
+    /// Nil when there's nothing to bring over.
+    static func load() -> LegacyLists? {
+        struct Inbox: Codable { var unread: [String] = [] }
+        let fm = FileManager.default
+        let names = ["ignored.json", "added.json", "inbox.json"]
+        guard names.contains(where: { fm.fileExists(atPath: Store.url($0).path) }) else { return nil }
+        return LegacyLists(ignored: Set(Store.load("ignored.json", default: [String: Date]()).keys),
+                           added: Store.load("added.json", default: [PullRequest]()).map(\.key),
+                           unread: Set(Store.load("inbox.json", default: Inbox()).unread))
+    }
 }
 
 @MainActor
@@ -101,37 +41,38 @@ final class AppModel {
     var reviews: [Review] {
         didSet { scheduleSave() }
     }
-    /// Ignored requests, keyed by PR id, with the time of the request that was ignored.
-    var ignored: [String: Date] {
-        didSet {
-            Store.save(ignored, "ignored.json")
-            updateBadge()
-        }
+    /// Tracked pull requests by ID.
+    var tracked: [String: TrackedPR] = [:] {
+        didSet { scheduleSave() }
     }
-    var requested: [PullRequest] = []
-    var watched: [PullRequest] = []
-    /// Pull requests I added myself.
-    var added: [PullRequest] {
-        didSet { Store.save(added, "added.json") }
-    }
-    /// Listed pull requests I haven't looked at.
-    var unread: Set<String> = [] {
-        didSet {
-            saveInbox()
-            updateBadge()
-        }
-    }
+    var conversations: [String: Conversation] = [:]
+    var conversationErrors: [String: String] = [:]
+    var loadingConversations: Set<String> = []
     var showingAddPR = false
     var viewer = ""
     var lastPoll: Date?
     var pollError: String?
     var isPolling = false
+
+    var mailbox: Mailbox = Mailbox(rawValue: UserDefaults.standard.string(forKey: "mailbox") ?? "") ?? .watching {
+        didSet { UserDefaults.standard.set(mailbox.rawValue, forKey: "mailbox") }
+    }
+    var filter: ListFilter = ListFilter(rawValue: UserDefaults.standard.string(forKey: "filter") ?? "") ?? .all {
+        didSet { UserDefaults.standard.set(filter.rawValue, forKey: "filter") }
+    }
+    var searchText = ""
     var selection: String? = UserDefaults.standard.string(forKey: "selection") {
         didSet {
+            guard selection != oldValue else { return }
             UserDefaults.standard.set(selection, forKey: "selection")
-            if let selection, unread.contains(selection) { unread.remove(selection) }
+            keptUnread = nil
+            if let selection {
+                markSeen(selection)
+                loadConversation(selection)
+            }
         }
     }
+    var detailTab: DetailTab = .conversation
     var repos: [RepoEntry] = []
     /// Reviews with a discussion reply in progress.
     var discussing: Set<UUID> = []
@@ -145,8 +86,11 @@ final class AppModel {
     @ObservationIgnored private var draftFiles: [UUID: Data] = [:]
     @ObservationIgnored private var credentials: GitHubCredentials?
     @ObservationIgnored private var renderedMarkdown: [String: String] = [:]
-    /// Nil until the first check after the inbox was created.
-    @ObservationIgnored private var known: Set<String>?
+    /// The selected pull request, when I marked it unread while viewing it.
+    @ObservationIgnored private var keptUnread: String?
+    /// False until the first check, when nothing has been tracked before.
+    @ObservationIgnored private var hasChecked: Bool
+    @ObservationIgnored private var legacy: LegacyLists?
     @ObservationIgnored private var pollAgain = false
     /// Incremented when the GitHub sign-in settings change, so checks begun before then are discarded.
     @ObservationIgnored private var authGeneration = 0
@@ -158,21 +102,22 @@ final class AppModel {
         settings = AppSettings.load()
         userPresets = Store.load("presets.json", default: [Preset]())
         reviews = Store.load("reviews.json", default: [Review]())
-        ignored = Store.load("ignored.json", default: [String: Date]())
-        added = Store.load("added.json", default: [PullRequest]())
-        let cache = Store.load("requested.json", default: RequestedCache())
-        viewer = cache.viewer
-        requested = cache.prs
-        watched = cache.watched
-        lastPoll = cache.checkedAt
-        if FileManager.default.fileExists(atPath: Store.url("inbox.json").path) {
-            let inbox = Store.load("inbox.json", default: Inbox())
-            known = Set(inbox.known)
-            unread = Set(inbox.unread)
-        }
+        hasChecked = FileManager.default.fileExists(atPath: Store.url("tracked.json").path)
+        let file = Store.load("tracked.json", default: TrackedFile())
+        tracked = Dictionary(file.prs.map { ($0.id, $0) }) { first, _ in first }
+        viewer = file.viewer
+        lastPoll = file.checkedAt
+        if !hasChecked { legacy = LegacyLists.load() }
         recoverAfterLaunch()
+        pruneArchive()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveNow() }
+        }
+        // Coming back to the app counts as seeing the pull request on screen.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, let selection = self.selection { self.markSeen(selection) }
+            }
         }
         if settings.notify { Notifier.requestAuthorization() }
         applyAppearance()
@@ -181,34 +126,32 @@ final class AppModel {
         importChangedDraftFiles()
         writeDraftFiles()
         watchDraftFiles()
+        if let selection { loadConversation(selection) }
     }
 
-    // MARK: - Sidebar
+    // MARK: - Lists
 
-    var items: [PRItem] {
-        var byID: [String: PRItem] = [:]
-        for (prs, source) in [(requested, PRSource.requested), (added, .added), (watched, .watched)] {
-            for pr in prs where byID[pr.id] == nil {
-                byID[pr.id] = PRItem(pr: pr, source: source, ignored: ignored[pr.id] != nil, unread: unread.contains(pr.id))
-            }
-        }
-        for review in reviews {
-            if var item = byID[review.pr.id] {
-                if item.latest == nil {
-                    item.latest = review
-                    byID[review.pr.id] = item
-                }
-            } else {
-                byID[review.pr.id] = PRItem(pr: review.pr, latest: review)
-            }
-        }
-        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
-        return byID.values
-            .filter { $0.section != .done || $0.sortDate > cutoff }
-            .sorted { $0.sortDate > $1.sortDate }
+    /// The pull requests in a mailbox, most recently active first.
+    func items(in mailbox: Mailbox) -> [TrackedPR] {
+        tracked.values.filter { mailbox.contains($0) }.sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 
-    func item(_ id: String) -> PRItem? { items.first { $0.id == id } }
+    /// The pull requests shown in the list: those in the mailbox that pass the filter and search.
+    var visible: [TrackedPR] {
+        let words = searchText.lowercased().split(separator: " ").map(String.init)
+        return items(in: mailbox).filter { item in
+            guard filter.contains(item) else { return false }
+            let text = "\(item.pr.title) \(item.pr.key.slug) #\(item.pr.key.number) \(item.pr.author)".lowercased()
+            return words.allSatisfy { text.contains($0) }
+        }
+    }
+
+    func unreadCount(_ mailbox: Mailbox) -> Int {
+        tracked.values.filter { $0.unread && mailbox.contains($0) }.count
+    }
+
+    /// The latest review of the pull request made here.
+    func latestReview(_ id: String) -> Review? { reviews.first { $0.pr.id == id } }
 
     func review(_ id: UUID) -> Review? { reviews.first { $0.id == id } }
 
@@ -218,6 +161,82 @@ final class AppModel {
             get: { [weak self] in self?.review(id) ?? current },
             set: { [weak self] new in self?.update(id) { $0 = new } }
         )
+    }
+
+    // MARK: - Read, unread and attention
+
+    private func markSeen(_ id: String) {
+        guard keptUnread != id, let item = tracked[id] else { return }
+        let seen = max(Date(), item.status.othersActivityAt ?? .distantPast)
+        guard item.unread || item.seenAt.map({ $0 < seen }) ?? true else { return }
+        tracked[id]?.unread = false
+        tracked[id]?.seenAt = seen
+    }
+
+    /// Marking the pull request on screen unread keeps it unread until I leave it.
+    func setUnread(_ id: String, _ unread: Bool) {
+        guard tracked[id] != nil else { return }
+        tracked[id]?.unread = unread
+        if unread {
+            if id == selection { keptUnread = id }
+        } else {
+            tracked[id]?.seenAt = max(Date(), tracked[id]?.status.othersActivityAt ?? .distantPast)
+            if keptUnread == id { keptUnread = nil }
+        }
+    }
+
+    func toggleWatching(_ id: String) {
+        guard let item = tracked[id] else { return }
+        setAttention(id, item.attention == .watching ? .other : .watching)
+    }
+
+    func toggleIgnored(_ id: String) {
+        guard let item = tracked[id] else { return }
+        if item.attention == .ignored {
+            let start = startAttention(item.reasons, slug: item.pr.key.slug)
+            setAttention(id, start == .ignored ? .other : start)
+        } else {
+            setAttention(id, .ignored)
+        }
+    }
+
+    /// Selects the next pull request in the list if this one leaves it.
+    func setAttention(_ id: String, _ attention: Attention) {
+        keepingPlace(id) {
+            guard var item = tracked[id] else { return }
+            item.attention = attention
+            item.attentionChosen = true
+            if attention == .ignored {
+                item.ignoredRequestAt = item.status.lastRequestAt ?? Date()
+                item.unread = false
+            } else {
+                item.ignoredRequestAt = nil
+            }
+            tracked[id] = item
+        }
+    }
+
+    private func keepingPlace(_ id: String, _ change: () -> Void) {
+        let before = visible.map(\.id)
+        change()
+        guard selection == id, let index = before.firstIndex(of: id) else { return }
+        let after = Set(visible.map(\.id))
+        guard !after.contains(id) else { return }
+        selection = before[(index + 1)...].first { after.contains($0) } ?? before[..<index].last { after.contains($0) }
+    }
+
+    /// Where a pull request goes when it first appears, or when it's listed for new reasons.
+    private func startAttention(_ reasons: Set<TrackReason>, slug: String) -> Attention {
+        let policy = settings.policy(for: slug)
+        return reasons.map { reason -> Attention in
+            switch reason {
+            case .authored, .added: .watching
+            case .requested: policy.start(.direct)
+            case .teamRequested: policy.start(.team)
+            case .followed: policy.start(.other)
+            case .reviewed: .other
+            }
+        }.max() ?? .other
     }
 
     // MARK: - Presets
@@ -271,7 +290,7 @@ final class AppModel {
         )
     }
 
-    // MARK: - Polling
+    // MARK: - Checking GitHub
 
     /// Checks now, then on the configured interval. With no interval, checks only when asked.
     func startPolling() {
@@ -297,15 +316,26 @@ final class AppModel {
         isPolling = true
         let generation = authGeneration
         let settings = settings
-        let known = Dictionary((requested + watched + added).map { ($0.id, $0) }) { first, _ in first }
         do {
             let credentials = try await GitHubCredentials.resolve(settings)
             let github = GitHub(credentials: credentials)
-            let listing = try await github.listing(watch: settings.watchedScopes, days: settings.watchDays,
-                                                   added: added.map(\.key), known: known)
+            let result = try await github.search(follow: settings.followedScopes, days: settings.watchDays)
+            // Open pull requests the searches didn't find, except ignored ones refreshed in the last few hours.
+            let recent = Date().addingTimeInterval(-6 * 3600)
+            let stale = tracked.values.filter { item in
+                item.isOpen && result.found[item.id] == nil && (item.attention != .ignored || item.refreshedAt < recent)
+            }
+            let refreshed = await github.refresh(stale.map { ($0.nodeID, $0.pr.key.owner) })
+            var legacyAdded: [FetchedPR] = []
+            for key in legacy?.added ?? [] where !result.found.keys.contains(where: { $0.caseInsensitiveCompare(key.id) == .orderedSame }) {
+                if let fetched = try? await github.lookUp(key) { legacyAdded.append(fetched) }
+            }
             if generation == authGeneration {
                 self.credentials = credentials
-                await apply(listing, github: github)
+                apply(result, refreshed: refreshed, checked: Set(stale.map(\.id)), legacyAdded: legacyAdded)
+                await syncPendingReviews(github: github)
+                prefetchConversations()
+                autoQueue()
             } else {
                 pollAgain = true
             }
@@ -323,124 +353,145 @@ final class AppModel {
         }
     }
 
-    private func apply(_ listing: GitHub.Listing, github: GitHub) async {
-        viewer = listing.viewer
-        requested = listing.requested
-        let requestedIDs = Set(requested.map(\.id))
-        // Settings may have changed during the check.
-        watched = listing.watched.filter { !requestedIDs.contains($0.id) && settings.policy(for: $0.key.slug).watched }
-        let refreshed = Dictionary((listing.added).map { ($0.id, $0) }) { first, _ in first }
-        added = added.compactMap { listing.closed.contains($0.key) ? nil : refreshed[$0.id] ?? $0 }
-        lastPoll = Date()
-        Store.save(RequestedCache(viewer: viewer, checkedAt: lastPoll, prs: requested, watched: watched), "requested.json")
-        let complete = listing.warnings.isEmpty
+    private func apply(_ result: GitHub.SearchResult, refreshed: [String: FetchedPR], checked: Set<String>, legacyAdded: [FetchedPR]) {
+        let now = Date()
+        let complete = result.warnings.isEmpty
+        let firstCheck = !hasChecked
+        let legacy = legacy
+        viewer = result.viewer
+        var all = tracked
+        var news: [(title: String, body: String)] = []
+
+        func newItem(_ fetched: FetchedPR, reasons: Set<TrackReason>) -> TrackedPR {
+            let slug = fetched.pr.key.slug
+            var reasons = reasons
+            if legacy?.added.contains(where: { $0.id.caseInsensitiveCompare(fetched.pr.id) == .orderedSame }) == true {
+                reasons.insert(.added)
+            }
+            var item = TrackedPR(pr: fetched.pr, nodeID: fetched.nodeID, status: fetched.status, reasons: reasons,
+                                 attention: startAttention(reasons, slug: slug))
+            if let legacy {
+                if legacy.ignored.contains(item.id) {
+                    item.attention = .ignored
+                    item.attentionChosen = true
+                    item.ignoredRequestAt = item.status.lastRequestAt ?? now
+                }
+                item.unread = legacy.unread.contains(item.id) && item.attention != .ignored
+            } else if !firstCheck && item.attention != .ignored {
+                // Pull requests opened before I followed their repository aren't new.
+                let since = settings.policy(for: slug).followingSince ?? .distantFuture
+                let followedEarlier = reasons == [.followed] && (fetched.pr.createdAt ?? .distantPast) < since
+                item.unread = !reasons.isDisjoint(with: [.requested, .teamRequested, .followed]) && !followedEarlier
+                if item.unread && (item.attention == .watching || reasons.contains(.requested) || reasons.contains(.teamRequested)) {
+                    let requested = !reasons.isDisjoint(with: [.requested, .teamRequested])
+                    news.append((requested ? "Review requested" : "New pull request", "\(item.id): \(item.pr.title)"))
+                }
+            }
+            item.seenAt = item.unread ? nil : now
+            return item
+        }
+
+        for (id, found) in result.found {
+            guard var item = all[id] else {
+                all[id] = newItem(found.fetched, reasons: found.reasons)
+                continue
+            }
+            let gained = found.reasons.subtracting(item.reasons)
+            item.update(found.fetched)
+            item.reasons = found.reasons.union(item.reasons.intersection([.added]))
+            if !gained.isEmpty && !firstCheck && item.attention != .ignored {
+                let start = startAttention(gained, slug: item.pr.key.slug)
+                if !item.attentionChosen && start > item.attention { item.attention = start }
+                if !gained.isDisjoint(with: [.requested, .teamRequested]) {
+                    item.unread = true
+                    news.append(("Review requested", "\(item.id): \(item.pr.title)"))
+                }
+            }
+            all[id] = item
+        }
+        for fetched in legacyAdded where all[fetched.pr.id] == nil {
+            all[fetched.pr.id] = newItem(fetched, reasons: [.added])
+        }
+        for id in checked {
+            guard var item = all[id], let fetched = refreshed[item.nodeID] else { continue }
+            item.update(fetched)
+            // Only pull requests I added stay listed for no other reason.
+            if complete { item.reasons.formIntersection([.added]) }
+            if complete && item.isOpen && item.reasons.isEmpty && !item.attentionChosen {
+                all[id] = nil
+            } else {
+                all[id] = item
+            }
+        }
+
+        for id in all.keys {
+            var item = all[id]!
+            // A review requested again since I ignored the pull request brings it back.
+            if item.attention == .ignored, item.isOpen, !item.reasons.isDisjoint(with: [.requested, .teamRequested]),
+               let requestedAt = item.status.lastRequestAt, requestedAt > (item.ignoredRequestAt ?? .distantFuture) {
+                let start = startAttention(item.reasons, slug: item.pr.key.slug)
+                if start != .ignored {
+                    item.attention = start
+                    item.attentionChosen = false
+                    item.ignoredRequestAt = nil
+                    item.unread = true
+                    news.append(("Review requested again", "\(item.id): \(item.pr.title)"))
+                }
+            }
+            if item.attention != .ignored, let at = item.status.othersActivityAt, at > (item.seenAt ?? .distantPast) {
+                if id == selection && keptUnread != id && NSApp.isActive {
+                    item.seenAt = max(now, at)
+                    item.unread = false
+                } else if !item.unread {
+                    item.unread = true
+                    if item.attention == .watching, let activity = item.status.activity {
+                        news.append((activity.summary(viewer: viewer), "\(item.id): \(item.pr.title)"))
+                    }
+                }
+            }
+            all[id] = item
+        }
+
+        tracked = all
+        pruneArchive()
+        lastPoll = now
+        pollError = complete ? nil : result.warnings.joined(separator: "\n")
         if complete {
-            // Ignoring stops when a pull request is no longer listed; if it comes back, it's new.
-            let current = requestedIDs.union(watched.map(\.id))
-            for id in ignored.keys where !current.contains(id) { ignored[id] = nil }
-        }
-        await showRequestsMadeAgain(github: github, viewer: listing.viewer)
-        await syncPendingReviews(github: github)
-        handleArrivals(prune: complete)
-        pollError = complete ? nil : listing.warnings.joined(separator: "\n")
-        autoQueue()
-        updateBadge()
-    }
-
-    /// Applies each pull request's arrival setting the first time it's listed for a given reason.
-    private func handleArrivals(prune: Bool) {
-        let listed = requested.map { ("requested|" + $0.id, $0, $0.requestedDirectly ? PRKind.direct : .team) }
-            + watched.map { ("watched|" + $0.id, $0, PRKind.other) }
-        guard var known else {
-            // The first check after updating: what's listed now isn't new.
-            self.known = Set(listed.map(\.0))
-            let reviewed = Set(reviews.map(\.pr.id))
-            unread = Set(requested.map(\.id).filter { !reviewed.contains($0) })
-            return
-        }
-        var unread = unread
-        var arrivals: [(PullRequest, PRKind)] = []
-        for (key, pr, kind) in listed where !known.contains(key) {
-            known.insert(key)
-            let policy = settings.policy(for: pr.key.slug)
-            // Pull requests opened before watching began aren't news.
-            let predatesWatch = kind == .other && policy.watchingSince.map { (pr.createdAt ?? .distantPast) < $0 } ?? true
-            switch policy.arrival(kind) {
-            case .unread where !predatesWatch:
-                unread.insert(pr.id)
-                arrivals.append((pr, kind))
-            case .unread, .read:
-                unread.remove(pr.id)
-            case .ignore:
-                unread.remove(pr.id)
-                if ignored[pr.id] == nil { ignore(pr) }
+            hasChecked = true
+            if legacy != nil {
+                self.legacy = nil
+                for name in ["ignored.json", "added.json", "inbox.json", "requested.json"] {
+                    try? FileManager.default.removeItem(at: Store.url(name))
+                }
             }
         }
-        if prune {
-            known.formIntersection(listed.map(\.0))
-            unread.formIntersection(listed.map(\.1.id) + added.map(\.id))
-        }
-        self.known = known
-        self.unread = unread
-        guard settings.notify, !arrivals.isEmpty else { return }
-        if arrivals.count > 3 {
-            Notifier.post(title: "\(arrivals.count) new pull requests", body: arrivals.map(\.0.key.id).joined(separator: ", "))
+        saveNow()
+        guard settings.notify, !firstCheck, !news.isEmpty else { return }
+        if news.count > 3 {
+            Notifier.post(title: "\(news.count) pull request updates", body: news.map(\.body).joined(separator: "\n"))
         } else {
-            for (pr, kind) in arrivals {
-                Notifier.post(title: kind == .other ? "New pull request" : "Review requested", body: "\(pr.key.id): \(pr.title)")
-            }
+            for note in news { Notifier.post(title: note.title, body: note.body) }
         }
     }
 
-    func markUnread(_ id: String, _ isUnread: Bool) {
-        if isUnread { unread.insert(id) } else { unread.remove(id) }
-    }
-
-    private func saveInbox() {
-        Store.save(Inbox(known: known.map { $0.sorted() } ?? [], unread: unread.sorted()), "inbox.json")
-    }
-
-    /// Stops ignoring requests that have been made again since they were ignored.
-    private func showRequestsMadeAgain(github: GitHub, viewer: String) async {
-        for pr in requested {
-            guard let ignoredRequest = ignored[pr.id],
-                  let latest = try? await github.latestReviewRequest(for: pr, viewer: viewer),
-                  latest > ignoredRequest else { continue }
-            ignored[pr.id] = nil
-            if settings.notify {
-                Notifier.post(title: "Review requested again", body: "\(pr.key.id): \(pr.title)")
-            }
-        }
-    }
-
-    /// Hides a pull request until my review is requested again.
-    func ignore(_ pr: PullRequest) {
-        ignored[pr.id] = Date()
-        unread.remove(pr.id)
-        if selection == pr.id { selection = nil }
-        let settings = settings, viewer = viewer
-        // Record GitHub's time for the request being ignored, so a later request is recognized
-        // regardless of differences between this Mac's clock and GitHub's.
-        Task {
-            guard let credentials = try? await GitHubCredentials.resolve(settings),
-                  let requestedAt = try? await GitHub(credentials: credentials).latestReviewRequest(for: pr, viewer: viewer),
-                  ignored[pr.id] != nil else { return }
-            ignored[pr.id] = requestedAt
-        }
-    }
-
-    func stopIgnoring(_ id: String) {
-        ignored[id] = nil
+    /// Drops merged and closed pull requests that have been in the Archive longer than the settings keep them.
+    private func pruneArchive() {
+        let cutoff = Date().addingTimeInterval(-Double(settings.archiveDays) * 24 * 3600)
+        let expired = tracked.values.filter { !$0.isOpen && ($0.status.closedAt ?? $0.refreshedAt) <= cutoff }.map(\.id)
+        guard !expired.isEmpty else { return }
+        for id in expired { tracked[id] = nil }
+        if let selection, tracked[selection] == nil { self.selection = nil }
     }
 
     private func autoQueue() {
-        let candidates = requested.map { ($0, $0.requestedDirectly ? PRKind.direct : .team) } + watched.map { ($0, PRKind.other) }
-        for (pr, kind) in candidates where ignored[pr.id] == nil {
+        for item in tracked.values where item.isOpen && item.attention != .ignored {
+            guard let kind = item.kind else { continue }
+            let pr = item.pr
             let policy = settings.policy(for: pr.key.slug)
             guard policy.autoReview(kind) else { continue }
-            // Only pull requests opened since watching began, so starting to watch doesn't review everything.
+            // Only pull requests opened since following began, so starting to follow doesn't review everything.
             if kind == .other {
-                guard let since = policy.watchingSince, let created = pr.createdAt, created >= since else { continue }
+                guard let since = policy.followingSince, let created = pr.createdAt, created >= since else { continue }
             }
             if policy[\.skipDraftPRs] && pr.isDraft { continue }
             let existing = reviews.filter { $0.pr.key == pr.key }
@@ -473,6 +524,48 @@ final class AppModel {
         }
     }
 
+    private func gitHub() async throws -> GitHub {
+        if credentials == nil { credentials = try await GitHubCredentials.resolve(settings) }
+        return GitHub(credentials: credentials!)
+    }
+
+    // MARK: - Conversations
+
+    /// Shows the saved copy of the conversation, if any, while loading it again.
+    func loadConversation(_ id: String) {
+        guard tracked[id] != nil, !loadingConversations.contains(id) else { return }
+        if conversations[id] == nil { conversations[id] = ConversationCache.load(id) }
+        Task { await fetchConversation(id) }
+    }
+
+    private func fetchConversation(_ id: String) async {
+        guard let key = tracked[id]?.pr.key, !loadingConversations.contains(id) else { return }
+        loadingConversations.insert(id)
+        defer { loadingConversations.remove(id) }
+        do {
+            let (fetched, conversation) = try await gitHub().conversation(key)
+            conversations[id] = conversation
+            conversationErrors[id] = nil
+            ConversationCache.save(conversation, id)
+            guard tracked[id] != nil else { return }
+            tracked[id]?.update(fetched)
+            if id == selection { markSeen(id) }
+        } catch {
+            conversationErrors[id] = error.localizedDescription
+        }
+    }
+
+    /// Loads conversations of watched pull requests that changed since they were last loaded, so they're ready to read.
+    private func prefetchConversations() {
+        let due = items(in: .watching).filter { item in
+            let fetchedAt = (conversations[item.id] ?? ConversationCache.load(item.id))?.fetchedAt ?? .distantPast
+            return fetchedAt < item.pr.updatedAt
+        }
+        Task {
+            for item in due.prefix(10) { await fetchConversation(item.id) }
+        }
+    }
+
     // MARK: - Added pull requests
 
     /// Adds a pull request by URL or owner/repo#number and selects it.
@@ -480,26 +573,34 @@ final class AppModel {
         guard let key = PRKey(text) else {
             throw GitHubError(message: "Enter a pull request URL or owner/repo#number.")
         }
-        func listed(_ key: PRKey) -> PRItem? {
-            items.first { $0.source != nil && $0.id.caseInsensitiveCompare(key.id) == .orderedSame }
+        let fetched = try await gitHub().lookUp(key)
+        let id = fetched.pr.id
+        var item = tracked[id] ?? TrackedPR(pr: fetched.pr, nodeID: fetched.nodeID, status: fetched.status, reasons: [], attention: .watching)
+        item.update(fetched)
+        item.reasons.insert(.added)
+        if item.attention != .watching {
+            item.attention = .watching
+            item.attentionChosen = true
+            item.ignoredRequestAt = nil
         }
-        if let item = listed(key) {
-            selection = item.id
-            return
+        item.unread = false
+        item.seenAt = Date()
+        tracked[id] = item
+        if !mailbox.contains(item) || !filter.contains(item) {
+            mailbox = item.isOpen ? .watching : .archive
+            filter = .all
         }
-        let credentials = try await GitHubCredentials.resolve(settings)
-        let (_, pr) = try await GitHub(credentials: credentials).pullRequest(key)
-        guard pr.isOpen else { throw GitHubError(message: "\(pr.key.id) is closed.") }
-        if let item = listed(pr.key) {
-            selection = item.id
-            return
-        }
-        if !added.contains(where: { $0.key == key }) { added.append(pr) }
-        selection = pr.id
+        searchText = ""
+        selection = id
     }
 
+    /// Stops listing a pull request I added, unless it's listed for another reason.
     func removeAdded(_ id: String) {
-        added.removeAll { $0.id == id }
+        keepingPlace(id) {
+            guard var item = tracked[id] else { return }
+            item.reasons.remove(.added)
+            tracked[id] = item.reasons.isEmpty ? nil : item
+        }
     }
 
     // MARK: - Organizations and repositories
@@ -527,17 +628,17 @@ final class AppModel {
             }
         }
         settings = updated
+        if case .repo(let slug) = mailbox, settings.repoKey(slug) == nil { mailbox = .watching }
     }
 
     /// The owner or owner/repo as GitHub names it, checking that it exists and the token can see it.
     func lookUpScope(_ scope: String) async throws -> String {
-        if credentials == nil { credentials = try await GitHubCredentials.resolve(settings) }
-        return try await GitHub(credentials: credentials!).canonicalName(scope)
+        try await gitHub().canonicalName(scope)
     }
 
     /// Owners and repositories seen in pull requests and local clones, without settings of their own yet.
     var scopeSuggestions: [String] {
-        let slugs = Set((requested + watched + added + reviews.map(\.pr)).map(\.key.slug) + repos.map(\.slug))
+        let slugs = Set((tracked.values.map(\.pr) + reviews.map(\.pr)).map(\.key.slug) + repos.map(\.slug))
         let owners = Set(slugs.map { AppSettings.owner(of: $0) })
         return (owners.filter { settings.orgKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() }
                 + slugs.filter { settings.repoKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() })
@@ -698,8 +799,7 @@ final class AppModel {
     func renderMarkdown(_ text: String, repo: String) async throws -> String {
         let key = repo + "\n" + text
         if let html = renderedMarkdown[key] { return html }
-        if credentials == nil { credentials = try await GitHubCredentials.resolve(settings) }
-        let html = try await GitHub(credentials: credentials!).renderMarkdown(text, repo: repo)
+        let html = try await gitHub().renderMarkdown(text, repo: repo)
         if renderedMarkdown.count > 300 { renderedMarkdown.removeAll() }
         renderedMarkdown[key] = html
         return html
@@ -826,7 +926,7 @@ final class AppModel {
             switch reviews[i].status {
             case .queued, .preparing, .running:
                 reviews[i].status = .failed
-                reviews[i].error = "Interrupted because Review Desk quit."
+                reviews[i].error = "Interrupted because PRPro quit."
             case .posting:
                 reviews[i].status = .drafted
                 reviews[i].error = "Posting was interrupted. Check GitHub before posting again."
@@ -860,10 +960,11 @@ final class AppModel {
         if settings.pollMinutes != old.pollMinutes { startPolling() }
         if settings.githubAuth != old.githubAuth || settings.githubTokens != old.githubTokens || settings.ghPath != old.ghPath {
             githubAuthChanged()
-        } else if settings.watchedScopes != old.watchedScopes || settings.watchDays != old.watchDays
-                    || watched.contains(where: { !settings.policy(for: $0.key.slug).watched }) {
+        } else if settings.followedScopes != old.followedScopes || settings.watchDays != old.watchDays {
             Task { await poll() }
         }
+        if settings.archiveDays != old.archiveDays { pruneArchive() }
+        if case .repo(let slug) = mailbox, settings.repoKey(slug) == nil { mailbox = .watching }
         if settings.notify && !old.notify { Notifier.requestAuthorization() }
         if settings.reviewDefaults != old.reviewDefaults || settings.orgs != old.orgs || settings.repos != old.repos {
             autoQueue()
@@ -882,7 +983,9 @@ final class AppModel {
     }
 
     private func saveNow() {
+        saveTask?.cancel()
         Store.save(reviews, "reviews.json")
+        Store.save(TrackedFile(viewer: viewer, checkedAt: lastPoll, prs: tracked.values.sorted { $0.id < $1.id }), "tracked.json")
         writeDraftFiles()
     }
 
@@ -894,8 +997,9 @@ final class AppModel {
         }
     }
 
+    /// Unread pull requests I'm watching, and Claude's drafts waiting to be posted.
     private func updateBadge() {
-        let count = items.filter { $0.section == .drafts || $0.section == .pending || ($0.unread && $0.section != .ignored) }.count
+        let count = unreadCount(.watching) + reviews.filter { $0.status.isUnsent }.count
         NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
     }
 }

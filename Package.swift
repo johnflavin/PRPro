@@ -3,12 +3,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "ReviewDesk",
+    name: "PRPro",
     platforms: [.macOS(.v15)],
     targets: [
         .executableTarget(
-            name: "ReviewDesk",
-            path: "Sources/ReviewDesk",
+            name: "PRPro",
+            path: "Sources/PRPro",
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]

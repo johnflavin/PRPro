@@ -49,7 +49,7 @@ struct Git: Sendable {
 
     /// Answers git's credential requests with the token from the environment, so it never appears in arguments.
     private static let credentialHelper =
-        "!f() { test \"$1\" = get && printf 'username=x-access-token\\npassword=%s\\n' \"$REVIEWDESK_GIT_TOKEN\"; }; f"
+        "!f() { test \"$1\" = get && printf 'username=x-access-token\\npassword=%s\\n' \"$PRPRO_GIT_TOKEN\"; }; f"
 
     /// Skips the repository's hooks and the user's credential helpers.
     private var config: [String] {
@@ -59,7 +59,7 @@ struct Git: Sendable {
     }
 
     private var environment: [String: String] {
-        token.map { ["REVIEWDESK_GIT_TOKEN": $0] } ?? [:]
+        token.map { ["PRPRO_GIT_TOKEN": $0] } ?? [:]
     }
 
     /// Returns trimmed stdout.
