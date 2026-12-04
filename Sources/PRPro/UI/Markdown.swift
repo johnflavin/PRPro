@@ -228,6 +228,7 @@ struct MarkdownText: View {
             }
         }
         .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

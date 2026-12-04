@@ -227,14 +227,13 @@ struct CommentEditor: View {
                         Toggle("Quote Claude's Text", isOn: Binding(
                             get: { comment.unquoted != true },
                             set: { comment.unquoted = $0 ? nil : true }))
-                        Toggle("Include in the Review", isOn: $comment.include)
                     } label: {
                         Image(systemName: "ellipsis")
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("More: quoting, including")
+                    .help("More")
                 }
                 if !context.isEmpty {
                     DiffContext(lines: context, highlighted: (comment.startLine ?? comment.line)...comment.line)
@@ -368,23 +367,27 @@ struct GrowingTextEditor: View {
     var placeholder: String?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            // Sizes the editor: same font and wrapping, plus room for the line being typed.
-            Text(text + (text.isEmpty || text.hasSuffix("\n") ? " " : ""))
-                .font(.body)
-                .padding(.horizontal, 5)
-                .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
-                .hidden()
-            if let placeholder, text.isEmpty {
-                Text(placeholder)
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 5)
-                    .allowsHitTesting(false)
+        // A hidden copy of the text, or the placeholder, sets the height: same font and wrapping, plus room for the
+        // line being typed.
+        Text(text.isEmpty ? placeholder ?? " " : text + (text.hasSuffix("\n") ? " " : ""))
+            .font(.body)
+            .padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .overlay(alignment: .topLeading) {
+                if let placeholder, text.isEmpty {
+                    Text(placeholder)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
+                }
             }
-            TextEditor(text: $text)
-                .font(.body)
-                .scrollDisabled(true)
-        }
-        .editorChrome()
+            .overlay {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .scrollDisabled(true)
+            }
+            .editorChrome()
     }
 }
