@@ -12,6 +12,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swift build -c "$CONFIG" --product PRPro
 cp "$(swift build -c "$CONFIG" --show-bin-path)/PRPro" "$APP/Contents/MacOS/PRPro"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+touch "$APP" # so Finder picks up a changed icon
 
 # A stable identity lets the keychain keep trusting the app across builds.
 if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then

@@ -30,6 +30,8 @@ scripts/make-signing-identity.sh   # once, so the keychain keeps trusting the ap
 open build/PRPro.app
 ```
 
+`scripts/make-icon.swift` redraws `Resources/AppIcon.icns`.
+
 ## Command line
 
 ```
