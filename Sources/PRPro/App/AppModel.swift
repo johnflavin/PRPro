@@ -42,7 +42,10 @@ final class AppModel {
     var conversationErrors: [String: String] = [:]
     var loadingConversations: Set<String> = []
     var showingAddPR = false
-    var showingAddRepo = false
+    /// Asks Settings → Repositories to open the Add Repository window.
+    var addingRepository = false
+    /// When each token in use expires, by token.
+    var tokenExpiries: [String: Date] = [:]
     var viewer = ""
     var lastPoll: Date?
     var pollError: String?
@@ -257,7 +260,7 @@ final class AppModel {
         return reasons.map { reason -> Attention in
             switch reason {
             case .authored, .added: .watching
-            case .requested: policy.start(.direct)
+            case .requested: .watching
             case .teamRequested: policy.start(.team)
             case .followed: policy.start(.other)
             case .reviewed: .other
@@ -307,6 +310,7 @@ final class AppModel {
             }
             if generation == authGeneration {
                 self.credentials = credentials
+                noteTokenExpiries(credentials)
                 apply(result, refreshed: refreshed, checked: Set(stale.map(\.id)), legacyAdded: legacyAdded)
                 await syncPendingReviews(github: github)
                 prefetchConversations()
@@ -578,21 +582,37 @@ final class AppModel {
         }
     }
 
-    // MARK: - Organizations and repositories
+    // MARK: - Repositories
 
-    /// Adds settings for an owner or owner/repo, and for a repository's owner too. Adding a repository follows it.
-    func addScope(_ scope: String) {
-        if scope.contains("/") {
-            var updated = settings
-            let owner = AppSettings.owner(of: scope)
-            if updated.orgKey(owner) == nil { updated.orgs[owner] = ReviewPolicy() }
-            var policy = updated.ownPolicy(scope)
-            policy.follow = true
-            updated.setOwnPolicy(policy, for: scope)
-            settings = updated
-        } else if settings.orgKey(scope) == nil {
-            settings.orgs[scope] = ReviewPolicy()
-        }
+    /// Follows a repository, listing every open pull request in it.
+    func addRepository(_ slug: String) {
+        var policy = settings.ownPolicy(slug)
+        policy.follow = true
+        settings.setOwnPolicy(policy, for: slug)
+    }
+
+    /// Opens Settings → Repositories with the Add Repository window.
+    func showAddRepository() {
+        UserDefaults.standard.set(SettingsTab.repositories.rawValue, forKey: SettingsTab.key)
+        addingRepository = true
+        Self.openSettings()
+    }
+
+    /// Opens Settings → Repositories at the repository, giving it settings of its own if it has none.
+    func showRepositorySettings(_ slug: String) {
+        if settings.repoKey(slug) == nil { settings.repos[slug] = ReviewPolicy() }
+        UserDefaults.standard.set(settings.repoKey(slug) ?? slug, forKey: RepositorySettings.selectionKey)
+        UserDefaults.standard.set(SettingsTab.repositories.rawValue, forKey: SettingsTab.key)
+        Self.openSettings()
+    }
+
+    /// Chooses the app menu's Settings… item, which also works where SwiftUI's openSettings isn't available.
+    static func openSettings() {
+        NSApp.activate()
+        guard let menu = NSApp.mainMenu?.items.first?.submenu,
+              let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command })
+        else { return }
+        menu.performActionForItem(at: index)
     }
 
     /// Stops listing every pull request in a repository. Its other settings stay.
@@ -610,31 +630,19 @@ final class AppModel {
         settings = updated
     }
 
-    /// Removes an owner's or repository's settings. Removing an owner removes its repositories' too.
-    func removeScope(_ scope: String) {
-        var updated = settings
-        if scope.contains("/") {
-            if let key = updated.repoKey(scope) { updated.repos[key] = nil }
-        } else {
-            if let key = updated.orgKey(scope) { updated.orgs[key] = nil }
-            for key in updated.repos.keys where AppSettings.owner(of: key).caseInsensitiveCompare(scope) == .orderedSame {
-                updated.repos[key] = nil
-            }
-        }
-        settings = updated
+    /// Stops following a repository and removes its settings.
+    func removeRepository(_ slug: String) {
+        if let key = settings.repoKey(slug) { settings.repos[key] = nil }
     }
 
-    /// The owner or owner/repo as GitHub names it, checking that it exists and the token can see it.
-    func lookUpScope(_ scope: String) async throws -> String {
-        try await gitHub().canonicalName(scope)
+    /// The owner/repo as GitHub names it, checking that it exists and the token can see it.
+    func lookUpRepository(_ slug: String) async throws -> String {
+        try await gitHub().canonicalName(slug)
     }
 
-    /// Owners and repositories seen in pull requests and local clones, without settings of their own yet.
-    var scopeSuggestions: [String] {
-        let slugs = Set((tracked.values.map(\.pr) + reviews.map(\.pr)).map(\.key.slug) + repos.map(\.slug))
-        let owners = Set(slugs.map { AppSettings.owner(of: $0) })
-        return (owners.filter { settings.orgKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() }
-                + slugs.filter { settings.repoKey($0) == nil }.sorted { $0.lowercased() < $1.lowercased() })
+    /// Repositories on GitHub whose names match the text.
+    func searchRepositories(_ text: String) async throws -> [String] {
+        try await gitHub().searchRepositories(text)
     }
 
     /// Repositories seen in pull requests and local clones that aren't followed yet.
@@ -644,6 +652,27 @@ final class AppModel {
     }
 
     // MARK: - GitHub sign-in
+
+    /// Records when the tokens expire, and warns once a day about any expiring within a week.
+    private func noteTokenExpiries(_ credentials: GitHubCredentials) {
+        var expiries: [String: Date] = [:]
+        for token in credentials.allTokens {
+            expiries[token] = TokenExpiry.date(for: token)
+        }
+        if expiries != tokenExpiries { tokenExpiries = expiries }
+        guard settings.notify else { return }
+        let defaults = UserDefaults.standard
+        var warned = defaults.dictionary(forKey: "tokenExpiryWarnings") as? [String: Date] ?? [:]
+        for entry in credentials.entries {
+            guard let expiry = expiries[entry.token], expiry.timeIntervalSinceNow < 7 * 24 * 3600 else { continue }
+            let name = entry.owner.isEmpty ? "Any owner" : entry.owner
+            if let last = warned[name], Calendar.current.isDateInToday(last) { continue }
+            warned[name] = Date()
+            let when = expiry < Date() ? "has expired" : "expires \(expiry.formatted(.relative(presentation: .named)))"
+            Notifier.post(title: "GitHub token expiring", body: "The token for \(name) \(when).")
+        }
+        defaults.set(warned, forKey: "tokenExpiryWarnings")
+    }
 
     /// Call when a token in the keychain changes. Settings changes call it themselves.
     func githubAuthChanged() {
@@ -714,8 +743,8 @@ final class AppModel {
             dismiss(review.id)
         }
         let command = command ?? ReviewPlugin.command(level: options.effort, number: pr.key.number, focus: options.focus)
-        let review = Review(pr: pr, options: options, command: command, place: place ?? (automatic ? .background : .herdr),
-                            automatic: automatic)
+        let review = Review(pr: pr, options: options, command: command,
+                            place: place ?? (automatic ? .background : settings.runIn), automatic: automatic)
         reviews.insert(review, at: 0)
         if review.runsIn == .herdr {
             launch(review.id)
@@ -1117,7 +1146,7 @@ final class AppModel {
         if settings.archiveDays != old.archiveDays { pruneArchive() }
         if case .repo(let slug) = mailbox, !settings.sidebarRepos.contains(slug) { mailbox = .watching }
         if settings.notify && !old.notify { Notifier.requestAuthorization() }
-        if settings.reviewDefaults != old.reviewDefaults || settings.orgs != old.orgs || settings.repos != old.repos {
+        if settings.reviewDefaults != old.reviewDefaults || settings.repos != old.repos {
             autoQueue()
         }
         if settings.maxConcurrent != old.maxConcurrent { pump() }

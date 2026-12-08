@@ -20,6 +20,9 @@ struct PRProApp: App {
             CommandGroup(after: .newItem) {
                 Button("Add Pull Request…") { model.showingAddPR = true }
                     .keyboardShortcut("n")
+                Button("Add Repository…") { model.showAddRepository() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Divider()
                 Button("Check GitHub") { Task { await model.poll() } }
                     .keyboardShortcut("r")
             }
@@ -59,6 +62,11 @@ struct PRProApp: App {
                     if let item { NSWorkspace.shared.open(item.pr.key.webURL) }
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Settings for \(item?.pr.key.slug ?? "Repository")…") {
+                    if let item { model.showRepositorySettings(item.pr.key.slug) }
+                }
+                .keyboardShortcut(",", modifiers: [.command, .option])
+                .disabled(item == nil)
             }
         }
 

@@ -102,7 +102,7 @@ struct ReviewOptionsCard: View {
                 GridRow {
                     Text("Level").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
                     Picker("Level", selection: $level) {
-                        ForEach(ModelField.efforts, id: \.self) { Text($0).tag($0) }
+                        ForEach(ReviewPolicy.levels, id: \.self) { Text($0).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -158,7 +158,7 @@ struct ReviewOptionsCard: View {
     private func reset() {
         let options = model.reviewOptions(for: item.pr)
         level = options.effort
-        place = .herdr
+        place = model.settings.runIn
         command = ReviewPlugin.command(level: options.effort, number: item.pr.key.number, focus: options.focus)
     }
 
@@ -172,7 +172,7 @@ struct ReviewOptionsCard: View {
     /// The command with its level argument changed, when it has one.
     static func replacingLevel(in command: String, old: String, new: String) -> String {
         var parts = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, parts[1] == old || ModelField.efforts.contains(parts[1]) else { return command }
+        guard parts.count >= 2, parts[1] == old || ReviewPolicy.levels.contains(parts[1]) else { return command }
         parts[1] = new
         return parts.joined(separator: " ")
     }

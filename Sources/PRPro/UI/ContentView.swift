@@ -46,6 +46,8 @@ struct SidebarView: View {
                 ForEach(model.settings.sidebarRepos, id: \.self) { slug in
                     row(.repo(slug))
                         .contextMenu {
+                            Button("Settings for \(slug)…") { model.showRepositorySettings(slug) }
+                            Divider()
                             Button("Remove Repository") { model.unfollowRepository(slug) }
                         }
                 }
@@ -53,17 +55,11 @@ struct SidebarView: View {
                 HStack {
                     Text("Repositories")
                     Spacer()
-                    Button { model.showingAddRepo = true } label: {
+                    Button { model.showAddRepository() } label: {
                         Image(systemName: "plus")
                     }
                     .buttonStyle(.borderless)
                     .help("Add a repository")
-                    .popover(isPresented: $model.showingAddRepo, arrowEdge: .bottom) {
-                        AddScopeView(repositoriesOnly: true) { slug in
-                            model.showingAddRepo = false
-                            model.mailbox = .repo(model.settings.repoKey(slug) ?? slug)
-                        }
-                    }
                 }
             }
             // A collapsible header shows a Hide button on hover, which shoves the + aside.

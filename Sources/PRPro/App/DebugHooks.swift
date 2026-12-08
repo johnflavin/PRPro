@@ -76,16 +76,19 @@ enum DebugHooks {
                 }
                 if let text = info["addPR"] { Task { try? await model.addPullRequest(text) } }
                 if info["showAddPR"] == "1" { model.showingAddPR = true }
-                if info["showAddRepo"] == "1" { model.showingAddRepo = true }
+                if info["showAddRepo"] == "1" { model.showAddRepository() }
+                if let slug = info["repoSettings"] { model.showRepositorySettings(slug) }
                 if let slug = info["unfollow"] { model.unfollowRepository(slug) }
-                if let scope = info["addScope"] { model.addScope(scope) }
-                if let scope = info["removeScope"] { model.removeScope(scope) }
+                if let slug = info["addRepo"] { model.addRepository(slug) }
+                if let slug = info["removeRepo"] { model.removeRepository(slug) }
                 if let scope = info["follow"] {
                     var policy = model.settings.ownPolicy(scope)
                     policy.follow = true
                     model.settings.setOwnPolicy(policy, for: scope)
                 }
-                if let scope = info["scope"] { UserDefaults.standard.set(scope, forKey: "reviewSettingsScope") }
+                if let slug = info["repoSelection"] { UserDefaults.standard.set(slug, forKey: RepositorySettings.selectionKey) }
+                if let tab = info["settingsTab"] { UserDefaults.standard.set(tab, forKey: SettingsTab.key) }
+                if let tab = info["reviewsTab"] { UserDefaults.standard.set(tab, forKey: "reviewSettingsTab") }
                 if let editing = info["editingAuth"] { model.setEditingAuth(editing == "1") }
                 if info["authChanged"] == "1" { model.githubAuthChanged() }
                 if let path = info["dumpMenu"] {
@@ -124,26 +127,48 @@ enum DebugHooks {
                         try? report.write(toFile: path, atomically: true, encoding: .utf8)
                     }
                 }
-                if info["settings"] == "open" {
-                    NSApp.activate()
-                    if let menu = NSApp.mainMenu?.items.first?.submenu,
-                       let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) {
-                        menu.performActionForItem(at: index)
-                    }
-                }
+                if info["settings"] == "open" { AppModel.openSettings() }
                 if let tab = info["tab"] {
                     clickToolbarItem(labelled: tab)
                 }
                 if let y = info["scroll"].flatMap(Double.init) {
                     scroll(windowTitle: info["window"], to: y)
                 }
+                if let text = info["addRepoSearch"],
+                   let window = NSApp.windows.first(where: { $0.title == "Add Repository" && $0.isVisible }),
+                   let field = findView(NSSearchField.self, in: window.contentView) {
+                    field.stringValue = text
+                    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+                }
+                // "up", "down", "return" or "escape" in the Add Repository search field.
+                if let key = info["addRepoKey"],
+                   let window = NSApp.windows.first(where: { $0.title == "Add Repository" && $0.isVisible }),
+                   let field = findView(NSSearchField.self, in: window.contentView),
+                   let editor = field.currentEditor() as? NSTextView {
+                    let selector = switch key {
+                    case "up": #selector(NSResponder.moveUp(_:))
+                    case "down": #selector(NSResponder.moveDown(_:))
+                    case "return": #selector(NSResponder.insertNewline(_:))
+                    default: #selector(NSResponder.cancelOperation(_:))
+                    }
+                    if field.delegate?.control?(field, textView: editor, doCommandBy: selector) != true { editor.doCommand(by: selector) }
+                }
                 if let path = info["snapshot"] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (info["delay"].flatMap(Double.init) ?? 1.0)) {
                         snapshot(windowTitle: info["window"], to: path)
                     }
                 }
             }
         }
+    }
+
+    private static func findView<V: NSView>(_ type: V.Type, in view: NSView?) -> V? {
+        guard let view else { return nil }
+        if let match = view as? V { return match }
+        for child in view.subviews {
+            if let match = findView(type, in: child) { return match }
+        }
+        return nil
     }
 
     private static var mainWindow: NSWindow? {
@@ -193,6 +218,20 @@ enum DebugHooks {
         }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        // The layer tree too, which shows some controls that cacheDisplay leaves blank.
+        if let layer = view.layer {
+            let scale = window?.backingScaleFactor ?? 2
+            if let context = CGContext(data: nil, width: Int(view.bounds.width * scale), height: Int(view.bounds.height * scale),
+                                       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                context.scaleBy(x: scale, y: scale)
+                layer.render(in: context)
+                if let image = context.makeImage() {
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: ".layer.png")))
+                }
+            }
+        }
         if let window {
             var lines = ["window \(window.frame)", "layout \(window.contentLayoutRect)",
                          "content \(window.contentView?.frame ?? .zero)", "screen \(window.screen?.visibleFrame ?? .zero)"]
@@ -201,6 +240,9 @@ enum DebugHooks {
                 if v is NSScrollView || v is WKWebView || depth < 3 || v.frame.height > 600 {
                     let scroll = (v as? NSScrollView).map { " scrolledTo=\($0.contentView.bounds.origin)" } ?? ""
                     lines.append(String(repeating: "  ", count: depth) + "\(type(of: v)) \(v.frame)\(scroll)")
+                }
+                if let tabs = v as? NSTabView {
+                    lines.append(String(repeating: "  ", count: depth) + "tabs \(tabs.tabViewItems.map(\.label)) type=\(tabs.tabViewType.rawValue)")
                 }
                 v.subviews.forEach { dump($0, depth + 1) }
             }

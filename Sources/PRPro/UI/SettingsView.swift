@@ -1,20 +1,84 @@
 import SwiftUI
 
+enum SettingsTab: String {
+    case general, github, reviews, repositories, local
+
+    static let key = "settingsTab"
+}
+
 struct SettingsView: View {
+    @AppStorage(SettingsTab.key) private var tab = SettingsTab.general
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
             GitHubSettings()
                 .tabItem { Label("GitHub", systemImage: "person.badge.key") }
+                .tag(SettingsTab.github)
             ReviewSettings()
-                .tabItem { Label("Reviews", systemImage: "checklist") }
-            SkillSettings()
-                .tabItem { Label("Review Skill", systemImage: "sparkles") }
+                .tabItem { Label("Reviews", systemImage: "sparkles") }
+                .tag(SettingsTab.reviews)
+            RepositorySettings()
+                .tabItem { Label("Repositories", systemImage: "book.closed") }
+                .tag(SettingsTab.repositories)
             LocalSettings()
-                .tabItem { Label("Local Setup", systemImage: "desktopcomputer") }
+                .tabItem { Label("Local Setup", systemImage: "terminal") }
+                .tag(SettingsTab.local)
         }
-        .frame(width: 780, height: 600)
+        .frame(width: 860, height: 640)
+    }
+}
+
+/// A setting's label with an ⓘ whose tooltip explains it.
+struct InfoLabel: View {
+    let title: String
+    let info: String
+
+    init(_ title: String, info: String) {
+        self.title = title
+        self.info = info
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+            Image(systemName: "info.circle")
+                .foregroundStyle(.secondary)
+                .help(info)
+                .accessibilityLabel(info)
+        }
+    }
+}
+
+/// The + and − buttons attached to the bottom of a list.
+struct ListButtonBar: View {
+    var addHelp: String
+    var removeHelp: String
+    var canRemove: Bool
+    var add: () -> Void
+    var remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: add) {
+                Image(systemName: "plus").frame(width: 26, height: 22).contentShape(Rectangle())
+            }
+            .help(addHelp)
+            Divider()
+            Button(action: remove) {
+                Image(systemName: "minus").frame(width: 26, height: 22).contentShape(Rectangle())
+            }
+            .disabled(!canRemove)
+            .help(removeHelp)
+            Divider()
+            Spacer()
+        }
+        .frame(height: 22)
+        .buttonStyle(.borderless)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(alignment: .top) { Divider() }
     }
 }
 
@@ -30,118 +94,99 @@ private struct GeneralSettings: View {
                 }
                 .pickerStyle(.segmented)
             }
-            Section {
+            Section("Checking GitHub") {
                 Picker("Check GitHub", selection: $model.settings.pollMinutes) {
                     ForEach(AppSettings.pollChoices, id: \.self) { Text(AppSettings.pollLabel($0)).tag($0) }
                 }
                 Toggle("Show notifications", isOn: $model.settings.notify)
-                Picker("Remove merged and closed pull requests", selection: $model.settings.archiveDays) {
+            }
+            Section("Pull requests") {
+                Picker("Team review requests start in", selection: start(\.startTeam)) { places(\.startTeam) }
+                Picker("New pull requests in followed repositories start in", selection: start(\.startOther)) {
+                    places(\.startOther)
+                }
+                Picker(selection: $model.settings.watchDays) {
+                    ForEach(AppSettings.watchDayChoices, id: \.self) { days in
+                        Text(days == 0 ? "Don't hide" : "\(days) days").tag(days)
+                    }
+                } label: {
+                    InfoLabel("Hide pull requests with no activity for",
+                              info: "Applies to pull requests in followed repositories and ones you've reviewed. Your own, requests for your review and ones you add stay listed while they're open.")
+                }
+                Picker("Keep merged and closed pull requests in Archive for", selection: $model.settings.archiveDays) {
                     ForEach(AppSettings.archiveDayChoices, id: \.self) { days in
-                        Text(days == 0 ? "Immediately" : "After \(days) days").tag(days)
+                        Text(days == 0 ? "Don't keep" : "\(days) days").tag(days)
                     }
                 }
-            } footer: {
-                Text("What to review automatically, and what happens to finished reviews, is in Reviews.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
-}
 
-/// The `/prpro:review` skill Claude runs: PRPro's part, then the user's instructions.
-private struct SkillSettings: View {
-    @Environment(AppModel.self) private var model
+    private func start(_ key: WritableKeyPath<ReviewPolicy, Attention?>) -> Binding<Attention> {
+        Binding(get: { model.settings.policy(for: "")[key] }, set: { model.settings.reviewDefaults[keyPath: key] = $0 })
+    }
 
-    var body: some View {
-        @Bindable var model = model
-        Form {
-            Section {
-                TextEditor(text: $model.settings.skillInstructions)
-                    .font(.body)
-                    .frame(height: 160)
-                    .editorChrome()
-            } header: {
-                Text("Your instructions")
-            } footer: {
-                Text("Added to the end of the skill, after PRPro's part below. Reviews that start after you change them use the new skill.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Section {
-                Text(ReviewPlugin.requiredSkill)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } header: {
-                HStack {
-                    Text("PRPro's part")
-                    Spacer()
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: ReviewPlugin.skillPath)])
-                    }
-                }
-            } footer: {
-                Text("PRPro needs this part to get Claude's draft. A review runs it as `/prpro:review <level> <number> [focus]`.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+    @ViewBuilder
+    private func places(_ key: WritableKeyPath<ReviewPolicy, Attention?>) -> some View {
+        Text(Attention.watching.label).tag(Attention.watching)
+        Text(Attention.other.label).tag(Attention.other)
+        if model.settings.policy(for: "")[key] == .ignored {
+            Text(Attention.ignored.label).tag(Attention.ignored)
         }
-        .formStyle(.grouped)
     }
 }
 
 private struct LocalSettings: View {
     @Environment(AppModel.self) private var model
+    @State private var selectedRoot: String?
+    @State private var showingRepos = false
 
     var body: some View {
         @Bindable var model = model
         Form {
-            Section {
+            Section("Command-line tools") {
                 TextField("claude", text: $model.settings.claudePath,
                           prompt: Text(Tools.locate("claude") ?? "Not found"))
                 TextField("herdr-app", text: $model.settings.herdrPath,
                           prompt: Text(Herdr.defaultPath ?? "Not found"))
-            } header: {
-                Text("Command-line tools")
-            } footer: {
-                Text("Reviews you start run Claude in a tab in the herdr app, at the repository or the pull request branch's worktree if it has one. Automatic reviews, and reviews when herdr isn't open, run `claude -p` in the background in a temporary checkout, where Claude can only read. Both use your normal Claude login.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             }
-            Section("Folders searched for existing clones") {
-                ForEach(model.settings.repoRoots, id: \.self) { root in
-                    HStack {
-                        Text(root)
-                        Spacer()
-                        Button {
-                            model.settings.repoRoots.removeAll { $0 == root }
-                        } label: {
-                            Image(systemName: "minus.circle")
+            Section("Local clones") {
+                LabeledContent("Look for clones in") {
+                    VStack(spacing: 0) {
+                        List(model.settings.repoRoots, id: \.self, selection: $selectedRoot) { root in
+                            Label(root, systemImage: "folder")
                         }
-                        .buttonStyle(.borderless)
+                        .listStyle(.bordered(alternatesRowBackgrounds: false))
+                        .frame(height: CGFloat(max(model.settings.repoRoots.count, 2)) * 24 + 8)
+                        ListButtonBar(addHelp: "Add a folder", removeHelp: "Remove the folder",
+                                      canRemove: selectedRoot != nil, add: addFolder) {
+                            model.settings.repoRoots.removeAll { $0 == selectedRoot }
+                            selectedRoot = nil
+                        }
+                    }
+                    .overlay(Rectangle().strokeBorder(Color(nsColor: .separatorColor)))
+                    .frame(width: 340)
+                }
+                LabeledContent("Clone other repositories into") {
+                    HStack(spacing: 8) {
+                        Text(model.settings.cloneDir)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Choose…") { chooseCloneFolder() }
                     }
                 }
-                Button("Add Folder…") { addFolder() }
-            }
-            Section("Repositories without a local clone") {
-                TextField("Clone them into", text: $model.settings.cloneDir)
-            }
-            Section {
-                ForEach(model.repos) { repo in
-                    LabeledContent(repo.slug, value: Tools.abbreviate(repo.path))
-                }
-            } header: {
-                HStack {
-                    Text("Found \(model.repos.count) GitHub repositories")
-                    Spacer()
-                    Button("Rescan") { Task { await model.rescanRepos() } }
+                DisclosureGroup(isExpanded: $showingRepos) {
+                    ForEach(model.repos) { repo in
+                        LabeledContent(repo.slug, value: Tools.abbreviate(repo.path))
+                    }
+                } label: {
+                    HStack {
+                        Text("Found \(model.repos.count) repositories")
+                        Spacer()
+                        Button("Rescan") { Task { await model.rescanRepos() } }
+                    }
                 }
             }
         }
@@ -149,20 +194,27 @@ private struct LocalSettings: View {
         .task { await model.rescanRepos() }
     }
 
-    private func addFolder() {
+    private func chooseFolder() -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let path = Tools.abbreviate(url.path)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return Tools.abbreviate(url.path)
+    }
+
+    private func addFolder() {
+        guard let path = chooseFolder() else { return }
         if !model.settings.repoRoots.contains(path) { model.settings.repoRoots.append(path) }
+    }
+
+    private func chooseCloneFolder() {
+        if let path = chooseFolder() { model.settings.cloneDir = path }
     }
 }
 
 private struct GitHubSettings: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmingGH = false
 
     var body: some View {
         @Bindable var model = model
@@ -171,7 +223,7 @@ private struct GitHubSettings: View {
                 Picker("Sign in with", selection: Binding(
                     get: { model.settings.githubAuth },
                     set: { mode in
-                        if mode == .ghCLI { confirmingGH = true } else { model.settings.githubAuth = mode }
+                        if mode != .ghCLI || confirmGHLogin() { model.settings.githubAuth = mode }
                     })) {
                     ForEach(GitHubAuthMode.allCases) { Text($0.label).tag($0) }
                 }
@@ -180,9 +232,6 @@ private struct GitHubSettings: View {
             switch model.settings.githubAuth {
             case .ghCLI:
                 Section {
-                    Label("PRPro is using the same token as `gh`, which can usually do anything your account can, in every organization you belong to. Personal access tokens can be limited to what PRPro needs.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
                     TextField("gh", text: $model.settings.ghPath, prompt: Text(Tools.locate("gh") ?? "Not found"))
                 }
             case .tokens:
@@ -195,20 +244,7 @@ private struct GitHubSettings: View {
                     }
                     Button("Add Token") { model.settings.githubTokens.append(TokenEntry()) }
                 } header: {
-                    Text("Tokens")
-                }
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("A fine-grained token covers one organization or account. Add one for each organization whose pull requests you review or follow, with that organization as its owner. A token with no owner is used for everything else.")
-                        Text("Each token needs **Pull requests: Read and write**, to read pull requests and post reviews, and **Contents: Read**, to fetch the code, on the repositories you review. The Create link fills these in. Some organizations must approve a token before it works.")
-                        Text("PRPro only finds review requests in repositories a token can see. Test shows how many it finds.")
-                        Text("A [classic token](https://github.com/settings/tokens/new?scopes=repo&description=PRPro) with the `repo` scope covers every organization at once, but grants much broader access.")
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } header: {
-                    Text("Setting up tokens")
+                    InfoLabel("Tokens", info: "Make a fine-grained token for each organization, with Pull requests: Read and write and Contents: Read. The Create link fills these in. A token with no owner covers everything else.")
                 }
             }
         }
@@ -218,12 +254,16 @@ private struct GitHubSettings: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             model.setEditingAuth(false)
         }
-        .alert("Use your gh login?", isPresented: $confirmingGH) {
-            Button("Use gh Login") { model.settings.githubAuth = .ghCLI }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The gh token can usually do anything your GitHub account can, in every organization you belong to. Personal access tokens can be limited to reading pull requests and posting reviews.")
-        }
+    }
+
+    /// Asks in a window of its own, not a sheet.
+    private func confirmGHLogin() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Use your gh login?"
+        alert.informativeText = "The gh token can usually do anything your GitHub account can, in every organization you belong to. Personal access tokens can be limited to reading pull requests and posting reviews."
+        alert.addButton(withTitle: "Use gh Login")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 
@@ -256,17 +296,30 @@ private struct TokenRow: View {
                     .help("Remove this token")
             }
             HStack(alignment: .firstTextBaseline) {
-                if let status {
-                    Text(status.text)
-                        .foregroundStyle(status.ok ? Color.secondary : Color.red)
-                        .textSelection(.enabled)
-                }
+                statusText
                 Spacer()
                 Link(entry.owner.isEmpty ? "Create a token" : "Create a token for \(entry.owner)", destination: createURL)
             }
             .font(.caption)
         }
         .onAppear { token = Keychain.read(entry.id) ?? "" }
+    }
+
+    /// The last test's result, or else when the token expires.
+    @ViewBuilder private var statusText: some View {
+        if let status {
+            Text(status.text)
+                .foregroundStyle(status.ok ? Color.secondary : Color.red)
+                .textSelection(.enabled)
+        } else if let expiry = model.tokenExpiries[token.trimmingCharacters(in: .whitespacesAndNewlines)] {
+            if expiry < Date() {
+                Text("Expired \(expiry.formatted(date: .long, time: .omitted)).").foregroundStyle(.red)
+            } else if expiry.timeIntervalSinceNow < 7 * 24 * 3600 {
+                Text("Expires \(expiry.formatted(.relative(presentation: .named))).").foregroundStyle(.orange)
+            } else {
+                Text("Expires \(expiry.formatted(date: .long, time: .omitted)).").foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var createURL: URL {

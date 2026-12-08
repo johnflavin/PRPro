@@ -55,6 +55,23 @@ struct GitHub: Sendable {
 
     static let requestedQuery = "is:pr is:open archived:false review-requested:@me"
 
+    /// Repositories whose names match the text, which may start with an owner and a slash.
+    func searchRepositories(_ text: String) async throws -> [String] {
+        let parts = text.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let owner = parts.count == 2 ? parts[0] : ""
+        let name = parts.last ?? ""
+        let query = [name.isEmpty ? nil : "\(name) in:name", owner.isEmpty ? nil : "user:\(owner)"].compactMap { $0 }
+        guard !query.isEmpty, let token = credentials.token(for: owner) ?? credentials.allTokens.first else { return [] }
+        struct Results: Decodable {
+            struct Repo: Decodable { let full_name: String }
+            let items: [Repo]
+        }
+        let data = try await get("search/repositories", query: ["q": query.joined(separator: " "), "per_page": "10"], token: token)
+        return try JSONDecoder().decode(Results.self, from: data).items.map(\.full_name)
+    }
+
     /// The canonical name of an owner, or of an owner/repo, as the credentials see it.
     func canonicalName(_ scope: String) async throws -> String {
         let owner = String(scope.split(separator: "/").first ?? "")
@@ -226,6 +243,9 @@ struct GitHub: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw GitHubError(message: "Unexpected response from GitHub.")
         }
+        if let expiry = http.value(forHTTPHeaderField: "github-authentication-token-expiration") {
+            TokenExpiry.record(expiry, token: token)
+        }
         return (data, http)
     }
 
@@ -332,5 +352,31 @@ private struct RESTPull: Decodable {
             createdAt: created_at.flatMap { ISO8601DateFormatter().date(from: $0) },
             state: merged_at != nil ? "merged" : state
         )
+    }
+}
+
+/// When each token expires, as GitHub reports with each response.
+enum TokenExpiry {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var dates: [String: Date] = [:]
+
+    static func record(_ header: String, token: String) {
+        guard let date = parse(header) else { return }
+        lock.withLock { dates[token] = date }
+    }
+
+    static func date(for token: String) -> Date? {
+        lock.withLock { dates[token] }
+    }
+
+    /// GitHub sends a date such as "2026-03-02 16:00:00 UTC" or "2026-03-02 16:00:00 -0500".
+    static func parse(_ header: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["yyyy-MM-dd HH:mm:ss zzz", "yyyy-MM-dd HH:mm:ss Z"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: header) { return date }
+        }
+        return nil
     }
 }

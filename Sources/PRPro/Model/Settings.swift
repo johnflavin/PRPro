@@ -60,6 +60,14 @@ enum AutoCompletion: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    init(_ completion: Completion) {
+        switch completion {
+        case .keep: self = .keep
+        case .pending: self = .pending
+        case .submit: self = .submit
+        }
+    }
+
     func resolve(manual: Completion) -> Completion {
         switch self {
         case .same: manual
@@ -68,6 +76,30 @@ enum AutoCompletion: String, Codable, CaseIterable, Identifiable, Sendable {
         case .submit: .submit
         }
     }
+}
+
+/// How far automatic reviews reach. Each includes the ones before it.
+enum AutoReview: String, CaseIterable, Identifiable, Sendable {
+    case never, requests, team, all
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .never: "Never"
+        case .requests: "Requests for my review"
+        case .team: "Requests for me or my team"
+        case .all: "Every new pull request"
+        }
+    }
+
+    init(direct: Bool, team: Bool, other: Bool) {
+        self = other ? .all : team ? .team : direct ? .requests : .never
+    }
+
+    var direct: Bool { self != .never }
+    var team: Bool { self == .team || self == .all }
+    var other: Bool { self == .all }
 }
 
 enum RequestChangesRule: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -138,10 +170,9 @@ struct Limit: Codable, Equatable, Sendable {
     var effective: Double { on ? max(0, value) : 0 }
 }
 
-/// Review settings for all repositories, an organization or a repository. A nil value is inherited from
-/// the less specific level.
+/// Review settings for all repositories or for one. A nil value in a repository's follows all repositories'.
 struct ReviewPolicy: Codable, Equatable, Sendable {
-    /// List every open pull request. Organizations and repositories only.
+    /// List every open pull request. Repositories only.
     var follow: Bool?
     var followingSince: Date?
 
@@ -160,7 +191,7 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
     var budget: Limit?
     var timeLimit: Limit?
 
-    /// Added to the review command, after the focus from less specific levels.
+    /// Added to the review command.
     var instructions: String?
 
     var afterManual: Completion?
@@ -176,7 +207,34 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
         model: "opus", effort: "high",
         budget: Limit(on: true, value: 5), timeLimit: Limit(on: true, value: 30),
         instructions: "",
-        afterManual: .keep, afterAuto: .same, requestChanges: .important, approve: .nits, footer: "")
+        afterManual: .keep, afterAuto: .keep, requestChanges: .important, approve: .nits, footer: "")
+
+    static let levels = ["low", "medium", "high", "xhigh", "max"]
+    static let models = ["opus", "sonnet", "fable", "haiku"]
+
+    /// The automatic reviews set here, or nil when they follow all repositories'.
+    var autoReview: AutoReview? {
+        get {
+            guard autoReviewDirect != nil || autoReviewTeam != nil || autoReviewOther != nil else { return nil }
+            return AutoReview(direct: autoReviewDirect ?? false, team: autoReviewTeam ?? false, other: autoReviewOther ?? false)
+        }
+        set {
+            autoReviewDirect = newValue?.direct
+            autoReviewTeam = newValue?.team
+            autoReviewOther = newValue?.other
+        }
+    }
+
+    /// What happens to an automatic review when it finishes, set here.
+    var afterAutomatic: Completion? {
+        get { afterAuto?.resolve(manual: .keep) }
+        set { afterAuto = newValue.map(AutoCompletion.init) }
+    }
+
+    /// Clears everything but following.
+    var reset: ReviewPolicy {
+        ReviewPolicy(follow: follow, followingSince: followingSince)
+    }
 }
 
 /// The settings that apply somewhere, combined from each level.
@@ -203,8 +261,13 @@ struct EffectivePolicy: Sendable {
     func autoReview(_ kind: PRKind) -> Bool { self[kind.autoReviewKey] }
     func start(_ kind: PRKind) -> Attention { self[kind.startKey] }
 
+    var autoReview: AutoReview {
+        AutoReview(direct: self[\.autoReviewDirect], team: self[\.autoReviewTeam], other: self[\.autoReviewOther])
+    }
+
+    /// Reviews I start always wait for me to edit and post them.
     func completion(automatic: Bool) -> Completion {
-        automatic ? self[\.afterAuto].resolve(manual: self[\.afterManual]) : self[\.afterManual]
+        automatic ? self[\.afterAuto].resolve(manual: .keep) : .keep
     }
 
     var verdict: VerdictRules { VerdictRules(requestChanges: self[\.requestChanges], approve: self[\.approve]) }
@@ -275,11 +338,11 @@ struct AppSettings: Codable, Equatable, Sendable {
     var herdrPath = ""
     /// Added to the end of the review skill.
     var skillInstructions = ""
+    /// Where reviews I start run.
+    var runIn = ReviewPlace.herdr
 
     /// Review settings for all repositories.
     var reviewDefaults = ReviewPolicy.builtIn
-    /// Overrides keyed by owner login.
-    var orgs: [String: ReviewPolicy] = [:]
     /// Overrides keyed by owner/repo.
     var repos: [String: ReviewPolicy] = [:]
 
@@ -302,7 +365,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         return existing.isEmpty ? ["~"] : existing
     }
 
-    /// Loads the saved settings, converting those saved before review settings could vary by organization.
+    /// Loads the saved settings, converting those saved by earlier versions.
     static func load() -> AppSettings {
         var settings = Store.load("settings.json", default: AppSettings())
         if let data = try? Data(contentsOf: Store.url("settings.json")),
@@ -310,19 +373,35 @@ struct AppSettings: Codable, Equatable, Sendable {
            let legacy = try? JSONDecoder().decode(LegacySettings.self, from: data) {
             settings.reviewDefaults = legacy.policy
         }
+        settings.convertOlderSettings()
         settings.recordFollowStarts()
         return settings
     }
+
+    /// Settings that earlier versions had and this one sets another way.
+    private mutating func convertOlderSettings() {
+        // Automatic reviews could finish the same way as reviews I start, which now always wait for me.
+        if reviewDefaults.afterAuto == .same {
+            reviewDefaults.afterAuto = AutoCompletion(reviewDefaults.afterManual ?? .keep)
+        }
+        for key in repos.keys where repos[key]!.afterAuto == .same {
+            repos[key]!.afterAuto = AutoCompletion(policy(for: key)[\.afterManual])
+        }
+        // A focus for every review belongs with the skill's instructions.
+        let focus = reviewDefaults.instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !focus.isEmpty {
+            skillInstructions = [skillInstructions.trimmingCharacters(in: .whitespacesAndNewlines), focus]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        reviewDefaults.instructions = ""
+        repos = repos.filter { $0.value != ReviewPolicy() }
+    }
 }
 
-// MARK: - Organizations and repositories
+// MARK: - Repositories
 
-/// Settings scopes are identified by "" for all repositories, an owner login, or owner/repo.
+/// Settings scopes are identified by "" for all repositories, or owner/repo.
 extension AppSettings {
-    func orgKey(_ owner: String) -> String? {
-        orgs.keys.first { $0.caseInsensitiveCompare(owner) == .orderedSame }
-    }
-
     func repoKey(_ slug: String) -> String? {
         repos.keys.first { $0.caseInsensitiveCompare(slug) == .orderedSame }
     }
@@ -334,58 +413,49 @@ extension AppSettings {
     /// The settings in force for a scope.
     func policy(for scope: String) -> EffectivePolicy {
         var layers = [ReviewPolicy.builtIn, reviewDefaults]
-        guard !scope.isEmpty else { return EffectivePolicy(layers: layers) }
-        if let key = orgKey(Self.owner(of: scope)) { layers.append(orgs[key]!) }
-        if scope.contains("/"), let key = repoKey(scope) { layers.append(repos[key]!) }
+        if let key = repoKey(scope) { layers.append(repos[key]!) }
         return EffectivePolicy(layers: layers)
     }
 
-    /// The settings a scope inherits from the less specific levels.
+    /// The settings a scope inherits.
     func inherited(by scope: String) -> EffectivePolicy {
-        if scope.isEmpty { return EffectivePolicy(layers: [.builtIn]) }
-        return policy(for: scope.contains("/") ? Self.owner(of: scope) : "")
+        scope.isEmpty ? EffectivePolicy(layers: [.builtIn]) : policy(for: "")
     }
 
     /// The scope's own settings.
     func ownPolicy(_ scope: String) -> ReviewPolicy {
         if scope.isEmpty { return reviewDefaults }
-        if scope.contains("/") { return repoKey(scope).flatMap { repos[$0] } ?? ReviewPolicy() }
-        return orgKey(scope).flatMap { orgs[$0] } ?? ReviewPolicy()
+        return repoKey(scope).flatMap { repos[$0] } ?? ReviewPolicy()
     }
 
     mutating func setOwnPolicy(_ policy: ReviewPolicy, for scope: String) {
         if scope.isEmpty {
             reviewDefaults = policy
-        } else if scope.contains("/") {
-            repos[repoKey(scope) ?? scope] = policy
         } else {
-            orgs[orgKey(scope) ?? scope] = policy
+            repos[repoKey(scope) ?? scope] = policy
         }
         recordFollowStarts()
     }
 
-    /// Owners and repositories whose open pull requests are all listed.
-    var followedScopes: [String] {
-        let owners = orgs.filter { $0.value.follow == true }.map(\.key)
-        let repos = repos.keys.filter { slug in
-            policy(for: slug).followed && !owners.contains { $0.caseInsensitiveCompare(Self.owner(of: slug)) == .orderedSame }
-        }
-        return owners.sorted() + repos.sorted()
-    }
+    /// Repositories whose open pull requests are all listed.
+    var followedScopes: [String] { sidebarRepos }
 
-    /// Followed repositories that were added one by one, as the sidebar lists them.
+    /// Followed repositories, as the sidebar lists them.
     var sidebarRepos: [String] {
         repos.keys.filter { policy(for: $0).followed }.sorted { $0.lowercased() < $1.lowercased() }
     }
 
+    /// Repositories with settings of their own, followed or not.
+    var settingsRepos: [String] {
+        repos.keys.sorted { $0.lowercased() < $1.lowercased() }
+    }
+
     /// Notes when following started, so pull requests opened before then aren't new, nor reviewed automatically.
     mutating func recordFollowStarts() {
-        func update(_ policy: inout ReviewPolicy) {
-            if policy.follow == true, policy.followingSince == nil { policy.followingSince = Date() }
-            if policy.follow != true, policy.followingSince != nil { policy.followingSince = nil }
+        for key in repos.keys {
+            if repos[key]!.follow == true, repos[key]!.followingSince == nil { repos[key]!.followingSince = Date() }
+            if repos[key]!.follow != true, repos[key]!.followingSince != nil { repos[key]!.followingSince = nil }
         }
-        for key in orgs.keys { update(&orgs[key]!) }
-        for key in repos.keys { update(&repos[key]!) }
     }
 }
 

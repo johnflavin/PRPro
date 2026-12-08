@@ -1,416 +1,361 @@
 import SwiftUI
 
-/// Review settings for all repositories, with overrides for organizations and repositories.
+/// Settings for every review, and for automatic ones.
 struct ReviewSettings: View {
-    @Environment(AppModel.self) private var model
-    @AppStorage("reviewSettingsScope") private var storedScope = ""
-    @State private var adding = false
-    @State private var confirmingRemoval = false
-
-    /// The selected scope as settings name it, or "" for all repositories.
-    private var scope: String {
-        if storedScope.contains("/") { return model.settings.repoKey(storedScope) ?? "" }
-        return storedScope.isEmpty ? "" : model.settings.orgKey(storedScope) ?? ""
-    }
+    @AppStorage("reviewSettingsTab") private var tab = "all"
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                scopeList
-                Divider()
-                HStack(spacing: 2) {
-                    Button { adding = true } label: {
-                        Image(systemName: "plus").frame(width: 22, height: 18)
-                    }
-                    .help("Add an organization or repository")
-                    .popover(isPresented: $adding, arrowEdge: .bottom) {
-                        AddScopeView { name in
-                            storedScope = name
-                            adding = false
-                        }
-                    }
-                    Button { requestRemoval() } label: {
-                        Image(systemName: "minus").frame(width: 22, height: 18)
-                    }
-                    .disabled(scope.isEmpty)
-                    .help("Remove the selected organization's or repository's settings")
-                    Spacer()
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-            }
-            .frame(width: 220)
-            Divider()
-            PolicyForm(scope: scope).id(scope)
+        TabView(selection: $tab) {
+            AllReviewsSettings()
+                .tabItem { Text("All Reviews") }
+                .tag("all")
+            AutomaticReviewsSettings()
+                .tabItem { Text("Automatic Reviews") }
+                .tag("automatic")
         }
-        .confirmationDialog("Remove the settings for \(scope) and its repositories?", isPresented: $confirmingRemoval) {
-            Button("Remove", role: .destructive) { remove() }
-        }
-    }
-
-    private var scopeList: some View {
-        List(selection: Binding<String?>(get: { scope }, set: { storedScope = $0 ?? "" })) {
-            Label("All Repositories", systemImage: "square.stack.3d.up").tag("")
-            let groups = model.settings.scopeGroups
-            if !groups.isEmpty {
-                Section("Organizations and repositories") {
-                    ForEach(groups) { group in
-                        row(group.owner, title: group.owner, icon: "building.2")
-                        ForEach(group.repos, id: \.self) { slug in
-                            row(slug, title: String(slug.split(separator: "/").last ?? ""), icon: "book.closed")
-                                .padding(.leading, 18)
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func row(_ scope: String, title: String, icon: String) -> some View {
-        HStack {
-            Label(title, systemImage: icon)
-            Spacer()
-            if model.settings.ownPolicy(scope).follow == true {
-                Image(systemName: "list.bullet").foregroundStyle(.secondary).help("Following")
-            }
-        }
-        .tag(scope)
-    }
-
-    private func requestRemoval() {
-        let hasRepos = model.settings.scopeGroups.first { $0.owner == scope }.map { !$0.repos.isEmpty } ?? false
-        if hasRepos { confirmingRemoval = true } else { remove() }
-    }
-
-    private func remove() {
-        model.removeScope(scope)
-        storedScope = scope.contains("/") ? AppSettings.owner(of: scope) : ""
+        // Inside Settings a tab view otherwise becomes more toolbar buttons.
+        .tabViewStyle(.grouped)
+        .padding(20)
     }
 }
 
-struct ScopeGroup: Identifiable {
-    var owner: String
-    var repos: [String]
-    var id: String { owner.lowercased() }
+/// Binds a setting for all repositories, showing the built-in value until it's set.
+@MainActor
+private func defaultsBinding<T>(_ model: AppModel, _ key: WritableKeyPath<ReviewPolicy, T?>) -> Binding<T> {
+    Binding(get: { model.settings.policy(for: "")[key] }, set: { model.settings.reviewDefaults[keyPath: key] = $0 })
 }
 
-extension AppSettings {
-    /// Owners with settings, each with its repositories that have settings.
-    var scopeGroups: [ScopeGroup] {
-        var groups = orgs.keys.map { ScopeGroup(owner: $0, repos: []) }
-        for slug in repos.keys.sorted(by: { $0.lowercased() < $1.lowercased() }) {
-            let owner = Self.owner(of: slug)
-            if let i = groups.firstIndex(where: { $0.owner.caseInsensitiveCompare(owner) == .orderedSame }) {
-                groups[i].repos.append(slug)
-            } else {
-                groups.append(ScopeGroup(owner: owner, repos: [slug]))
-            }
-        }
-        return groups.sorted { $0.owner.lowercased() < $1.owner.lowercased() }
-    }
+private func modelLabel(_ name: String) -> String {
+    name.isEmpty ? "Claude's default" : name.prefix(1).uppercased() + name.dropFirst()
 }
 
-/// The settings for one scope. Outside all repositories, each setting either follows the less specific level
-/// or is checked and set here.
-private struct PolicyForm: View {
-    let scope: String
+/// The usual models, Claude's default, and the current one if it's something else.
+private func modelChoices(including current: String) -> [String] {
+    let choices = ReviewPolicy.models + [""]
+    return choices.contains(current) ? choices : choices + [current]
+}
+
+private struct AllReviewsSettings: View {
     @Environment(AppModel.self) private var model
-
-    private var policy: Binding<ReviewPolicy> {
-        Binding(get: { model.settings.ownPolicy(scope) }, set: { model.settings.setOwnPolicy($0, for: scope) })
-    }
-
-    private var parent: EffectivePolicy { model.settings.inherited(by: scope) }
-
-    private var parentName: String? {
-        if scope.isEmpty { return nil }
-        return scope.contains("/") ? AppSettings.owner(of: scope) : "All Repositories"
-    }
+    @State private var showingSkill = false
 
     var body: some View {
         @Bindable var model = model
-        let effective = model.settings.policy(for: scope)
+        let modelName = defaultsBinding(model, \.model)
         Form {
-            if let parentName {
-                Section {
-                    Text("Changes here apply only to \(scope). Checked settings are set here; unchecked ones follow \(parentName).")
+            Section {
+                Picker("Level", selection: defaultsBinding(model, \.effort)) {
+                    ForEach(ReviewPolicy.levels, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Model", selection: modelName) {
+                    ForEach(modelChoices(including: modelName.wrappedValue), id: \.self) { Text(modelLabel($0)).tag($0) }
+                }
+                Picker("Run reviews you start in", selection: $model.settings.runIn) {
+                    Text("A herdr tab, when herdr is open").tag(ReviewPlace.herdr)
+                    Text(ReviewPlace.background.label).tag(ReviewPlace.background)
+                }
+            }
+            Section("Instructions for every review") {
+                TextEditor(text: $model.settings.skillInstructions)
+                    .frame(height: 110)
+                    .editorChrome()
+                DisclosureGroup(isExpanded: $showingSkill) {
+                    Text(ReviewPlugin.requiredSkill)
+                        .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
-                }
-            }
-
-            if scope.isEmpty {
-                Section {
-                    Picker("List those updated within", selection: $model.settings.watchDays) {
-                        ForEach(AppSettings.watchDayChoices, id: \.self) { days in
-                            Text(days == 0 ? "Any time" : "\(days) days").tag(days)
-                        }
-                    }
-                } header: {
-                    Text("Followed and reviewed pull requests")
-                } footer: {
-                    note("Pull requests in organizations and repositories you follow, and those you've reviewed, are listed while they're open and recently updated. Adding a repository with + follows it. To follow an organization, add it and turn on Follow.")
-                }
-            } else {
-                Section {
-                    // An organization has no less specific setting to follow.
-                    row("Follow", \.follow, inherited: parent.followed, inheritable: scope.contains("/")) {
-                        Toggle("Follow", isOn: $0).toggleStyle(.switch)
-                    }
-                } footer: {
-                    if effective.followed, let since = effective.followingSince {
-                        note("Listing every open pull request, not only those requesting your review. Following since \(since.formatted(date: .abbreviated, time: .shortened)).")
-                    } else {
-                        note("List every open pull request, not only those requesting your review.")
-                    }
-                }
-            }
-
-            Section {
-                ForEach(PRKind.allCases) { kind in
-                    row(kind.label, kind.autoReviewKey) { Toggle(kind.label, isOn: $0).toggleStyle(.switch) }
-                }
-                row("Skip draft pull requests", \.skipDraftPRs) { Toggle("Skip", isOn: $0).toggleStyle(.switch) }
-                row("Review again when new commits are pushed", \.reReviewOnPush) { Toggle("Again", isOn: $0).toggleStyle(.switch) }
-            } header: {
-                Text("Review automatically")
-            } footer: {
-                note("Only pull requests opened after you started following their organization or repository are reviewed automatically.")
-            }
-
-            Section {
-                ForEach(PRKind.allCases) { kind in
-                    row(kind.label, kind.startKey) { value in
-                        Picker(kind.label, selection: value) {
-                            ForEach(Attention.allCases.reversed()) { Text($0.label).tag($0) }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack {
+                        Text("PRPro's part of the review skill")
+                        Spacer()
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: ReviewPlugin.skillPath)])
                         }
                     }
                 }
-            } header: {
-                Text("When a pull request first appears, put it in")
-            } footer: {
-                note("Your own pull requests, and those you add, always start in Watching.")
             }
-
-            Section {
-                row("Model", \.model) { ModelField(text: $0) }
-                row("Level", \.effort) { value in
-                    Picker("Level", selection: value) {
-                        ForEach(ModelField.efforts, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-                row("Cost limit", \.budget) { LimitControl(limit: $0, unit: .dollars) }
-                row("Time limit", \.timeLimit) { LimitControl(limit: $0, unit: .minutes) }
-                if scope.isEmpty {
-                    Stepper("Run up to \(model.settings.maxConcurrent) reviews at once",
-                            value: $model.settings.maxConcurrent, in: 1...6)
-                }
-            } header: {
-                Text("Reviewer")
-            } footer: {
-                note("The cost limit is measured at API prices and stops runaway reviews. With a subscription, reviews count against your usage limits instead.")
-            }
-
-            Section("Review command") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Focus")
-                    TextEditor(text: Binding(
-                        get: { policy.wrappedValue.instructions ?? "" },
-                        set: { policy.wrappedValue.instructions = $0.isEmpty && !scope.isEmpty ? nil : $0 }))
-                        .font(.body)
-                        .frame(height: 80)
-                        .editorChrome()
-                    note(instructionsNote)
-                }
-            }
-
-            Section {
-                row("Reviews I start", \.afterManual) { value in
-                    Picker("Reviews I start", selection: value) {
-                        ForEach(Completion.allCases) { Text($0.label).tag($0) }
-                    }
-                }
-                row("Automatic reviews", \.afterAuto) { value in
-                    Picker("Automatic reviews", selection: value) {
-                        ForEach(AutoCompletion.allCases) { Text($0.label).tag($0) }
-                    }
-                }
-                if effective.completion(automatic: false) == .submit || effective.completion(automatic: true) == .submit {
-                    row("Request changes", \.requestChanges) { value in
-                        Picker("Request changes", selection: value) {
-                            ForEach(RequestChangesRule.allCases) { Text($0.label).tag($0) }
-                        }
-                    }
-                    row("Approve", \.approve) { value in
-                        Picker("Approve", selection: value) {
-                            ForEach(ApproveRule.allCases) { Text($0.label).tag($0) }
-                        }
-                    }
-                }
-                row("Footer", \.footer) { value in
-                    TextField("Footer", text: value, prompt: Text("None"), axis: .vertical)
-                        .lineLimit(1...4)
-                }
-            } header: {
-                Text("When a review finishes")
-            } footer: {
-                note("A pending review is visible only to you until you submit it on GitHub. A submitted review approves or requests changes by the rules above, and otherwise comments. The footer is added to every review posted.")
+            Section("Posting") {
+                TextField("Footer", text: defaultsBinding(model, \.footer), prompt: Text("None"), axis: .vertical)
+                    .lineLimit(1...4)
             }
         }
         .formStyle(.grouped)
     }
-
-    private var instructionsNote: String {
-        switch parentName {
-        case nil: "Added to the end of every review command, such as a question for Claude or something to look at closely."
-        case "All Repositories"?: "Added to review commands in \(scope), after the focus for All Repositories."
-        case let owner?: "Added to review commands in \(scope), after the focus for All Repositories and \(owner)."
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func row<Value: Equatable, Control: View>(
-        _ title: String, _ key: WritableKeyPath<ReviewPolicy, Value?>, inherited: Value? = nil, inheritable: Bool = true,
-        @ViewBuilder control: @escaping (Binding<Value>) -> Control
-    ) -> some View {
-        PolicyRow(title: title, key: key, policy: policy, inherited: inherited ?? parent[key],
-                  parentName: inheritable ? parentName : nil, control: control)
-    }
 }
 
-/// One setting. With a parent, a checkbox chooses between following the parent's value and setting one here.
-private struct PolicyRow<Value: Equatable, Control: View>: View {
-    let title: String
-    let key: WritableKeyPath<ReviewPolicy, Value?>
-    @Binding var policy: ReviewPolicy
-    let inherited: Value
-    let parentName: String?
-    @ViewBuilder let control: (Binding<Value>) -> Control
-
-    var body: some View {
-        let overridden = policy[keyPath: key] != nil
-        LabeledContent {
-            // Changing an inherited setting sets it here.
-            control(Binding(get: { policy[keyPath: key] ?? inherited }, set: { policy[keyPath: key] = $0 }))
-                .labelsHidden()
-                .opacity(parentName != nil && !overridden ? 0.55 : 1)
-        } label: {
-            if let parentName {
-                HStack(spacing: 6) {
-                    Toggle(title, isOn: Binding(get: { overridden }, set: { policy[keyPath: key] = $0 ? inherited : nil }))
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                    Text(title)
-                }
-                .help(overridden ? "Set here. Uncheck to follow \(parentName)." : "Follows \(parentName).")
-            } else {
-                Text(title)
-            }
-        }
-    }
-}
-
-/// Finds an organization or repository and adds settings for it.
-/// Asks for an organization or repository to add. Adding a repository follows it.
-struct AddScopeView: View {
-    var repositoriesOnly = false
-    var onAdd: (String) -> Void
+private struct AutomaticReviewsSettings: View {
     @Environment(AppModel.self) private var model
-    @State private var text = ""
-    @State private var checking = false
-    @State private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(repositoriesOnly ? "Add a repository" : "Add an organization or repository").font(.headline)
-            if repositoriesOnly {
-                Text("Every open pull request in it will be listed.")
-                    .foregroundStyle(.secondary)
+        @Bindable var model = model
+        let completion = Binding<Completion>(
+            get: { model.settings.policy(for: "").completion(automatic: true) },
+            set: { model.settings.reviewDefaults.afterAutomatic = $0 })
+        Form {
+            Section {
+                Picker("Review automatically", selection: Binding(
+                    get: { model.settings.policy(for: "").autoReview },
+                    set: { model.settings.reviewDefaults.autoReview = $0 })) {
+                    ForEach(AutoReview.allCases) { Text($0.label).tag($0) }
+                }
+                Toggle("Skip draft pull requests", isOn: defaultsBinding(model, \.skipDraftPRs))
+                Toggle("Review again after new commits", isOn: defaultsBinding(model, \.reReviewOnPush))
             }
-            TextField("Name", text: $text, prompt: Text(repositoriesOnly ? "owner/repo or URL" : "owner or owner/repo"))
-                .labelsHidden()
-                .onSubmit { add(name) }
-                .onChange(of: text) { problem = nil }
-            let matches = suggestions
-            if !matches.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(matches, id: \.self) { suggestion in
-                        Button {
-                            text = suggestion
-                            add(suggestion)
-                        } label: {
-                            Label(suggestion, systemImage: suggestion.contains("/") ? "book.closed" : "building.2")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+            Section("Limits") {
+                LabeledContent {
+                    LimitControl(limit: defaultsBinding(model, \.budget), unit: .dollars)
+                } label: {
+                    InfoLabel("Cost limit", info: "Measured at API prices. With a subscription, reviews count against your usage limits instead.")
+                }
+                LabeledContent("Time limit") {
+                    LimitControl(limit: defaultsBinding(model, \.timeLimit), unit: .minutes)
+                }
+                LabeledContent("Reviews at once") {
+                    HStack(spacing: 6) {
+                        Text("\(model.settings.maxConcurrent)").monospacedDigit()
+                        Stepper("Reviews at once", value: $model.settings.maxConcurrent, in: 1...6).labelsHidden()
                     }
                 }
             }
-            if let problem {
-                Text(problem)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if checking { ProgressView().controlSize(.small) }
-                Spacer()
-                if problem != nil, let name {
-                    Button("Add Anyway") { finish(name) }
+            Section("When a review finishes") {
+                Picker("Then", selection: completion) {
+                    ForEach(Completion.allCases) { Text($0.label).tag($0) }
                 }
-                Button("Add") { add(name) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(name == nil || checking)
+                if completion.wrappedValue == .submit {
+                    Picker(selection: defaultsBinding(model, \.requestChanges)) {
+                        ForEach(RequestChangesRule.allCases) { Text($0.label).tag($0) }
+                    } label: {
+                        Text("Request changes").padding(.leading, 16)
+                    }
+                    Picker(selection: defaultsBinding(model, \.approve)) {
+                        ForEach(ApproveRule.allCases) { Text($0.label).tag($0) }
+                    } label: {
+                        Text("Approve").padding(.leading, 16)
+                    }
+                }
             }
         }
-        .padding(14)
-        .frame(width: 340)
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Repositories
+
+/// Each repository's own settings, in a list like Mail's accounts.
+struct RepositorySettings: View {
+    static let selectionKey = "repositorySettingsSelection"
+
+    @Environment(AppModel.self) private var model
+    @AppStorage(selectionKey) private var stored = ""
+    @State private var window: NSWindow?
+
+    private var selection: String? {
+        model.settings.repoKey(stored) ?? model.settings.settingsRepos.first
     }
 
-    /// The text as owner or owner/repo, accepting GitHub URLs too.
-    private var name: String? {
-        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://", "http://", "github.com/"] where value.hasPrefix(prefix) {
-            value.removeFirst(prefix.count)
-        }
-        if value.hasSuffix(".git") { value.removeLast(4) }
-        let parts = value.split(separator: "/", omittingEmptySubsequences: true).prefix(2)
-        if repositoriesOnly && parts.count < 2 { return nil }
-        value = parts.joined(separator: "/")
-        return value.range(of: #"^[A-Za-z0-9-]+(/[A-Za-z0-9._-]+)?$"#, options: .regularExpression) != nil ? value : nil
-    }
-
-    private var suggestions: [String] {
-        let query = text.trimmingCharacters(in: .whitespaces).lowercased()
-        let all = repositoriesOnly ? model.repoSuggestions : model.scopeSuggestions
-        return Array(all.filter { query.isEmpty || $0.lowercased().contains(query) }.prefix(8))
-    }
-
-    private func add(_ name: String?) {
-        guard let name, !checking else { return }
-        checking = true
-        problem = nil
-        Task {
-            do {
-                finish(try await model.lookUpScope(name))
-            } catch {
-                problem = "Couldn't find \(name). \(error.localizedDescription)"
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    List(selection: Binding(get: { selection }, set: { stored = $0 ?? "" })) {
+                        ForEach(model.settings.settingsRepos, id: \.self) { slug in
+                            RepositoryRow(slug: slug).tag(slug).id(slug)
+                        }
+                    }
+                    .listStyle(.bordered(alternatesRowBackgrounds: false))
+                    .onChange(of: selection) { if let selection { proxy.scrollTo(selection) } }
+                }
+                ListButtonBar(addHelp: "Add a repository", removeHelp: "Remove the repository and its settings",
+                              canRemove: selection != nil, add: presentAdd, remove: remove)
             }
-            checking = false
+            .overlay(Rectangle().strokeBorder(Color(nsColor: .separatorColor)))
+            .frame(width: 220)
+            .padding([.leading, .vertical], 20)
+            if let selection {
+                RepositoryForm(slug: selection).id(selection)
+            } else {
+                ContentUnavailableView("No Repositories", systemImage: "book.closed")
+            }
+        }
+        .background(WindowReader { window = $0 })
+        .onAppear(perform: presentAddIfAsked)
+        .onChange(of: model.addingRepository) { presentAddIfAsked() }
+        .onChange(of: window) { presentAddIfAsked() }
+    }
+
+    private func presentAdd() {
+        AddRepositoryWindow.present(over: window, model: model) { stored = $0 }
+    }
+
+    private func presentAddIfAsked() {
+        guard model.addingRepository, window != nil else { return }
+        model.addingRepository = false
+        // Let the Settings window open first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { presentAdd() }
+    }
+
+    private func remove() {
+        guard let selection else { return }
+        let list = model.settings.settingsRepos
+        let index = list.firstIndex(of: selection) ?? 0
+        model.removeRepository(selection)
+        let rest = model.settings.settingsRepos
+        stored = rest.isEmpty ? "" : rest[min(index, rest.count - 1)]
+    }
+}
+
+private struct RepositoryRow: View {
+    let slug: String
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let owner = AppSettings.owner(of: slug)
+        HStack(spacing: 9) {
+            OwnerAvatar(owner: owner)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(slug.split(separator: "/").last.map(String.init) ?? slug)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                Text(model.settings.policy(for: slug).followed ? owner : "\(owner) · Not followed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// The owner's GitHub avatar, with their initials until it loads.
+private struct OwnerAvatar: View {
+    let owner: String
+
+    var body: some View {
+        AsyncImage(url: URL(string: "https://github.com/\(owner).png?size=64")) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Circle()
+                .fill(Color.gray)
+                .overlay(Text(initials).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white))
+        }
+        .frame(width: 30, height: 30)
+        .clipShape(Circle())
+    }
+
+    private var initials: String {
+        let words = owner.split { $0 == "-" || $0 == "_" || $0 == "." }
+        let letters = words.count > 1 ? words.prefix(2).compactMap(\.first).map(String.init).joined() : String(owner.prefix(2))
+        return letters.uppercased()
+    }
+}
+
+private struct RepositoryForm: View {
+    let slug: String
+    @Environment(AppModel.self) private var model
+
+    private var own: Binding<ReviewPolicy> {
+        Binding(get: { model.settings.ownPolicy(slug) }, set: { model.settings.setOwnPolicy($0, for: slug) })
+    }
+
+    private var defaults: EffectivePolicy { model.settings.inherited(by: slug) }
+
+    var body: some View {
+        let path = model.repos.first { $0.slug.caseInsensitiveCompare(slug) == .orderedSame }?.path
+        let currentModel = own.wrappedValue.model ?? defaults[\.model]
+        Form {
+            Section {
+                Toggle("Follow", isOn: Binding(get: { own.wrappedValue.follow == true }, set: { own.wrappedValue.follow = $0 ? true : nil }))
+                DefaultPicker("New pull requests start in", value: own.startOther, inherited: defaults[\.startOther],
+                              options: [.watching, .other], label: \.label)
+            } header: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(slug).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                    HStack(spacing: 4) {
+                        if let path {
+                            Text("Clone at \(Tools.abbreviate(path))")
+                            Text("·")
+                        }
+                        Link("Open on GitHub", destination: URL(string: "https://github.com/\(slug)")!)
+                            .foregroundStyle(.tint)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 6)
+            }
+            Section("Reviews") {
+                DefaultPicker("Review automatically", value: own.autoReview, inherited: defaults.autoReview,
+                              options: AutoReview.allCases, label: \.label)
+                DefaultPicker("Level", value: own.effort, inherited: defaults[\.effort], options: ReviewPolicy.levels) { $0 }
+                DefaultPicker("Model", value: own.model, inherited: defaults[\.model],
+                              options: modelChoices(including: currentModel), label: modelLabel)
+                DefaultPicker("When an automatic review finishes", value: own.afterAutomatic,
+                              inherited: defaults.completion(automatic: true), options: Completion.allCases, label: \.label)
+            }
+            Section {
+                TextEditor(text: Binding(get: { own.wrappedValue.instructions ?? "" },
+                                         set: { own.wrappedValue.instructions = $0.isEmpty ? nil : $0 }))
+                    .frame(height: 60)
+                    .editorChrome()
+            } header: {
+                Text("Focus")
+            } footer: {
+                HStack {
+                    Spacer()
+                    Button("Reset to Defaults") { own.wrappedValue = own.wrappedValue.reset }
+                        .disabled(own.wrappedValue == own.wrappedValue.reset)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// A menu whose first choice follows the default, naming what that is now.
+private struct DefaultPicker<Value: Hashable>: View {
+    let title: String
+    @Binding var value: Value?
+    let inherited: Value
+    let options: [Value]
+    let label: (Value) -> String
+
+    init(_ title: String, value: Binding<Value?>, inherited: Value, options: [Value], label: @escaping (Value) -> String) {
+        self.title = title
+        _value = value
+        self.inherited = inherited
+        self.options = options
+        self.label = label
+    }
+
+    var body: some View {
+        Picker(title, selection: $value) {
+            Text("Default (\(label(inherited)))").tag(Value?.none)
+            Divider()
+            ForEach(options, id: \.self) { Text(label($0)).tag(Optional($0)) }
+        }
+    }
+}
+
+/// Reports the window a view is in.
+struct WindowReader: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void
+
+    final class Reader: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Not during the view update that moved it.
+            DispatchQueue.main.async { [weak self] in self?.onWindow?(self?.window) }
         }
     }
 
-    private func finish(_ name: String) {
-        model.addScope(name)
-        onAdd(name)
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.onWindow = onWindow
+        return view
     }
+
+    func updateNSView(_ view: Reader, context: Context) {}
 }

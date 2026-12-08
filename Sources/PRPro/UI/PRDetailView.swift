@@ -310,18 +310,14 @@ struct StateChip: View {
 struct ReviewButton: View {
     let item: TrackedPR?
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Menu {
             Button("Review with Claude") { if let item { model.quickReview(item) } }
             Button("Review with Options…") { if let item { model.showReviewOptions(item) } }
             Divider()
-            Button("Review Settings for \(item?.pr.key.slug ?? "This Repository")…") {
-                if let slug = item?.pr.key.slug {
-                    UserDefaults.standard.set(model.settings.repoKey(slug) ?? slug, forKey: "reviewSettingsScope")
-                }
-                openSettings()
+            Button("Settings for \(item?.pr.key.slug ?? "This Repository")…") {
+                if let slug = item?.pr.key.slug { model.showRepositorySettings(slug) }
             }
         } label: {
             Label("Review with Claude", systemImage: "sparkles")

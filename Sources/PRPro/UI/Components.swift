@@ -195,54 +195,29 @@ struct FlowLayout: Layout {
     }
 }
 
-/// A model name, typed or chosen from the usual ones.
-struct ModelField: View {
-    @Binding var text: String
-
-    static let choices = ["opus", "sonnet", "fable", "haiku"]
-    static let efforts = ["low", "medium", "high", "xhigh", "max"]
-
-    var body: some View {
-        HStack(spacing: 2) {
-            TextField("Model", text: $text)
-                .frame(minWidth: 70, maxWidth: 120)
-            Menu {
-                ForEach(Self.choices, id: \.self) { name in
-                    Button(name) { text = name }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Choose a model")
-        }
-    }
-}
-
 /// A cost or time limit that can be turned off.
 struct LimitControl: View {
     enum Unit { case dollars, minutes }
 
     @Binding var limit: Limit
     var unit: Unit
-    /// Shown beside a checkbox. Without one, the limit is turned on and off with a switch.
-    var title: String?
 
     var body: some View {
         HStack(spacing: 4) {
-            if let title {
-                Toggle(title, isOn: $limit.on).toggleStyle(.checkbox)
-            } else {
-                Toggle("Limit", isOn: $limit.on).toggleStyle(.switch).controlSize(.small)
-            }
-            if limit.on {
+            Toggle("Limit", isOn: $limit.on)
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+            Group {
                 if unit == .dollars { Text("$") }
                 TextField("Limit", value: $limit.value, format: .number)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
                     .frame(width: 52)
-                if unit == .minutes { Text("min") }
+                    .disabled(!limit.on)
+                if unit == .minutes { Text("minutes") }
             }
+            .foregroundStyle(limit.on ? .primary : .secondary)
         }
         .fixedSize()
     }
