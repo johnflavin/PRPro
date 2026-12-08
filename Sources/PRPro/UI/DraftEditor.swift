@@ -150,8 +150,17 @@ struct DraftCard: View {
         .labelsHidden()
         .fixedSize()
         .help("Post as a comment, an approval, or a request for changes")
-        Button("Post Review") { model.post(review.id, event: review.event) }
-            .buttonStyle(.borderedProminent)
+        Menu {
+            Button("Send as Pending Review") { model.post(review.id, event: nil) }
+        } label: {
+            Text("Post Review")
+        } primaryAction: {
+            model.post(review.id, event: review.event)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderedProminent)
+        .fixedSize()
+        .help("Post the review, or send it as a pending review that only you can see until you submit it on GitHub")
     }
 }
 

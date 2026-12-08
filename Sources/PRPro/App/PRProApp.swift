@@ -55,6 +55,8 @@ struct PRProApp: App {
                     .disabled(review?.herdr == nil)
                 Button("Post Review") { if let review { model.post(review.id, event: review.event) } }
                     .disabled(review?.status != .drafted)
+                Button("Send Review as Pending") { if let review { model.post(review.id, event: nil) } }
+                    .disabled(review?.status != .drafted)
                 Button("Discard Review") { if let review { model.dismiss(review.id) } }
                     .disabled(review.map { ![.drafted, .failed].contains($0.status) } ?? true)
                 Divider()
