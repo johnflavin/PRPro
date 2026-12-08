@@ -257,11 +257,13 @@ struct PRRow: View {
                 .accessibilityLabel(item.unread ? "Unread" : "")
             state.icon
                 .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.pr.title)
-                        .fontWeight(item.unread ? .semibold : .regular)
-                        .lineLimit(1)
+                    (Text("#\(String(item.pr.key.number))").fontWeight(.bold).monospacedDigit()
+                        + Text(" ")
+                        + Text(item.pr.title).fontWeight(item.unread ? .semibold : .regular))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
                     Spacer(minLength: 4)
                     Text(Self.shortTime(item.lastActivityAt))
                         .font(.caption)
@@ -275,18 +277,17 @@ struct PRRow: View {
                             .foregroundStyle(.yellow)
                             .accessibilityLabel("Watching")
                     }
-                    Text("\(item.pr.key.repo) #\(String(item.pr.key.number)) · \(state.text)")
-                        .lineLimit(1)
+                    Text(state.conflicts ? "\(item.pr.key.slug) · Conflicts ·" : "\(item.pr.key.slug) ·")
+                        .layoutPriority(1)
+                    if let review = model.activeReview(item.id) {
+                        ReviewStatusLine(review: review)
+                    } else {
+                        Text(state.detail)
+                    }
                 }
                 .font(.caption)
-                if let review = model.activeReview(item.id) {
-                    ReviewStatusLine(review: review)
-                } else {
-                    Text(state.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
         }
         .padding(.vertical, 4)
@@ -316,6 +317,8 @@ struct PRDisplayState {
     var text: String
     var detail: String
     var checksBadge: ChecksBadge?
+    /// Open and conflicting with its base branch.
+    var conflicts = false
 
     init(_ item: TrackedPR, viewer: String) {
         let status = item.status
@@ -351,6 +354,7 @@ struct PRDisplayState {
             }
         }
         guard status.state == .open else { return }
+        self.conflicts = conflicts
         if conflicts { text += " · conflicts" }
         switch status.checks {
         case "FAILURE", "ERROR": checksBadge = .failing
