@@ -42,21 +42,19 @@ struct Herdr: Sendable {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
-    /// The pull request branch's own worktree when it has one, otherwise the repository, and the space in that
-    /// checkout: the one herdr names after it, because its first terminal is there now.
-    func place(repoPath: String, branch: String) async throws -> Place {
-        let cwd = await Self.worktree(of: repoPath, branch: branch) ?? repoPath
-        let checkout = Self.checkout(containing: cwd)
+    /// The space herdr names after the checkout, because its first terminal is there now, if there is one.
+    func place(checkout path: String) async throws -> Place {
+        let checkout = Self.checkout(containing: path)
         for space in try await run(["ls"])["spaces"] as? [[String: Any]] ?? [] where space["machine"] as? String == nil {
             let tabs = space["tabs"] as? [[String: Any]] ?? []
             let first = tabs.lazy.compactMap { ($0["terminals"] as? [[String: Any]])?.first?["terminal"] as? String }.first
             var folder = space["folder"] as? String
             if let first, let now = await liveFolder(of: first) { folder = now }
             if let folder, Self.checkout(containing: folder) == checkout {
-                return Place(spaceID: space["id"] as? String, cwd: cwd)
+                return Place(spaceID: space["id"] as? String, cwd: path)
             }
         }
-        return Place(spaceID: nil, cwd: cwd)
+        return Place(spaceID: nil, cwd: path)
     }
 
     /// Where the terminal's program is now. herdr's own folder for a space is where its first terminal started.
@@ -118,15 +116,6 @@ struct Herdr: Sendable {
     /// Closes the tab, which may already be gone.
     func close(_ tab: HerdrTab) async {
         _ = try? await call("tab.close", ["id": tab.tabID, "confirmed": true])
-    }
-
-    private static func worktree(of repoPath: String, branch: String) async -> String? {
-        guard let git = Git.make(), let list = try? await git.output(["worktree", "list", "--porcelain"], in: repoPath) else {
-            return nil
-        }
-        let entries = list.components(separatedBy: "\n\n").map { $0.split(separator: "\n").map(String.init) }
-        let entry = entries.first { $0.contains("branch refs/heads/\(branch)") }
-        return entry?.first { $0.hasPrefix("worktree ") }.map { String($0.dropFirst("worktree ".count)) }
     }
 
     /// The nearest folder at or above `path` with a .git in it.

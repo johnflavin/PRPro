@@ -1,29 +1,39 @@
 import Foundation
 
-/// The Claude Code plugin PRPro reviews with: a `/prpro:review` skill that runs code-review and hands
-/// its findings to PRPro through the submit_review tool, which PRPro itself serves over MCP.
+/// The Claude Code plugin PRPro reviews with: a `/prpro:review` skill that reviews the pull request and hands the draft
+/// to PRPro through the submit_review tool, which PRPro itself serves over MCP.
 enum ReviewPlugin {
     static let dir = Paths.appSupport + "/claude-plugin"
     static let skillPath = dir + "/skills/review/SKILL.md"
     static let submitTool = "mcp__prpro__submit_review"
+    static let discussionTool = "mcp__prpro__get_discussion"
     /// Where the submit_review tool writes the draft.
     static let draftPathVariable = "PRPRO_DRAFT"
+    /// Where get_discussion reads the discussion.
+    static let discussionPathVariable = "PRPRO_DISCUSSION"
 
-    /// The part of the skill PRPro needs. The user's instructions follow it.
+    /// The part of the skill PRPro needs: its arguments and how to hand back the draft. The user's instructions follow.
     static let requiredSkill = """
         ---
-        description: Review a pull request with code-review and give PRPro the draft.
+        description: Review a pull request and give PRPro the draft.
         argument-hint: <level> <pull request number> [focus]
         ---
-        Run the code-review skill through the Skill tool, passing it exactly these arguments: $ARGUMENTS
+        Arguments: $ARGUMENTS (the review level, the pull request number, and an optional focus)
 
-        Don't review the pull request yourself: PRPro wants code-review's findings. When code-review returns, call submit_review once:
+        To read the pull request's description, reviews, comments and review threads, use the get_discussion tool.
 
-        - comments: one per finding, at the finding's file and line, with its severity. Write each body to the pull request's author: what's wrong and what it breaks, taken from the finding.
+        Give PRPro the draft by calling submit_review once, with the whole draft: a summary, the review event, and a comment for each finding at its file and line, with its severity. The user edits and posts the draft from PRPro, so don't post to GitHub yourself. If you're asked to change the draft later, call submit_review again with the whole revised draft.
+        """
+
+    /// The instructions a review gets until the user changes them.
+    static let defaultInstructions = """
+        Run the code-review skill through the Skill tool, passing it exactly this skill's arguments.
+
+        Don't review the pull request yourself: PRPro wants code-review's findings. When code-review returns, give PRPro the draft:
+
+        - comments: one per finding. Write each body to the pull request's author: what's wrong and what it breaks, taken from the finding.
         - summary: a few sentences on the change and what the review found. If code-review found nothing, say so and send no comments.
         - event: REQUEST_CHANGES if any finding is important, otherwise COMMENT.
-
-        If you're asked to change the draft later, call submit_review again with the whole revised draft.
         """
 
     /// The prompt that starts a review.
@@ -48,18 +58,25 @@ enum ReviewPlugin {
         try write(Data(skill(instructions: instructions).utf8), to: skillPath)
     }
 
-    /// Arguments for claude that every review gets, with submit_review writing to `draftPath`.
-    /// With `resume`, continues that session instead of starting one with `sessionID`.
-    static func claudeArguments(review: Review, draftPath: String, sessionID: String, resume: Bool = false,
-                                alsoAllowed: [String] = []) -> [String] {
+    /// Arguments for claude that every review gets, with PRPro's tools using the workspace's files. With `resume`,
+    /// continues that session instead of starting one with `sessionID`.
+    ///
+    /// Claude runs in a checkout of the pull request, so only the user's own settings and PRPro's MCP server load: the
+    /// pull request's could add hooks or servers. `restricted` sessions load no settings and run nothing but reads.
+    static func claudeArguments(review: Review, workspace: Workspace, sessionID: String, resume: Bool = false,
+                                restricted: Bool = false) -> [String] {
+        let env = [draftPathVariable: workspace.claudeDraftPath, discussionPathVariable: workspace.discussionPath]
         let server: [String: Any] = ["command": Bundle.main.executablePath ?? CommandLine.arguments[0],
-                                     "args": [DraftServer.flag], "env": [draftPathVariable: draftPath]]
+                                     "args": [DraftServer.flag], "env": env]
         let mcp = (try? JSONSerialization.data(withJSONObject: ["mcpServers": ["prpro": server]],
                                                options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
-        var args = [
+        let allowed = [submitTool, discussionTool, "Bash(gh pr diff:*)", "Bash(gh pr view:*)",
+                       "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
+        var args = restricted ? ["--restricted"] : ["--setting-sources", "user"]
+        args += [
             "--plugin-dir", dir,
-            "--mcp-config", String(decoding: mcp, as: UTF8.self),
-            "--allowedTools", ([submitTool, "Bash(gh pr diff:*)", "Bash(gh pr view:*)"] + alsoAllowed).joined(separator: ","),
+            "--mcp-config", String(decoding: mcp, as: UTF8.self), "--strict-mcp-config",
+            "--allowedTools", allowed.joined(separator: ","),
         ]
         args += resume ? ["--resume", sessionID] : ["--session-id", sessionID, "--name", "Review \(review.pr.key.id)"]
         if !review.model.isEmpty { args += ["--model", review.model] }

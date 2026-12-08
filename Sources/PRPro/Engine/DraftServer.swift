@@ -1,9 +1,15 @@
 import Foundation
 
-/// The MCP server behind the submit_review tool, run by claude as `PRPro --mcp-draft`.
-/// It writes each draft Claude submits to the file PRPro named for the review.
+/// The MCP server behind PRPro's tools for Claude, run by claude as `PRPro --mcp-draft`: submit_review writes each
+/// draft Claude submits to the file PRPro named for the review, and get_discussion reads the discussion PRPro saved.
 enum DraftServer {
     static let flag = "--mcp-draft"
+
+    static let discussionTool: [String: Any] = [
+        "name": "get_discussion",
+        "description": "The pull request's description, reviews, comments and review threads on GitHub, as PRPro last loaded them.",
+        "inputSchema": ["type": "object", "additionalProperties": false, "properties": [String: Any]()],
+    ]
 
     static let tool: [String: Any] = [
         "name": "submit_review",
@@ -29,7 +35,7 @@ enum DraftServer {
                                      "description": "Line number in the pull request's version of the file; the last line of a range."],
                             "start_line": ["type": "integer", "minimum": 1, "description": "First line of a multi-line range."],
                             "severity": ["type": "string", "enum": ["important", "pre_existing", "nit"]],
-                            "body": ["type": "string", "description": "The comment, in Markdown, addressed to the pull request's author."],
+                            "body": ["type": "string", "description": "The comment, in Markdown."],
                         ],
                     ],
                 ],
@@ -51,9 +57,11 @@ enum DraftServer {
                     "serverInfo": ["name": "prpro", "version": "1"],
                 ])
             case "tools/list":
-                reply(id, result: ["tools": [tool]])
+                reply(id, result: ["tools": [tool, discussionTool]])
             case "tools/call":
-                let (text, failed) = submit(name: params["name"] as? String, arguments: params["arguments"] as? [String: Any] ?? [:])
+                let name = params["name"] as? String
+                let (text, failed) = name == "get_discussion"
+                    ? discussion() : submit(name: name, arguments: params["arguments"] as? [String: Any] ?? [:])
                 reply(id, result: ["content": [["type": "text", "text": text]], "isError": failed])
             case "ping":
                 reply(id, result: [:])
@@ -62,6 +70,14 @@ enum DraftServer {
             }
         }
         return 0
+    }
+
+    private static func discussion() -> (String, Bool) {
+        guard let path = ProcessInfo.processInfo.environment[ReviewPlugin.discussionPathVariable], !path.isEmpty,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return ("PRPro couldn't load the pull request's discussion from GitHub.", true)
+        }
+        return (text, false)
     }
 
     private static func submit(name: String?, arguments: [String: Any]) -> (String, Bool) {

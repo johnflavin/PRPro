@@ -36,25 +36,32 @@ enum Headless {
                 if let level = value(after: "--level") { options.effort = level }
                 if let budget = value(after: "--budget").flatMap(Double.init) { options.budget = Limit(on: budget > 0, value: budget) }
                 if let focus = value(after: "--focus") { options.focus = focus }
-                try ReviewPlugin.install(instructions: settings.skillInstructions)
+                try ReviewPlugin.install(instructions: settings.reviewInstructionsText)
                 let log: @Sendable (LogEntry) -> Void = { entry in
                     FileHandle.standardError.write(Data("[\(entry.kind.rawValue)] \(entry.text)\n".utf8))
                 }
 
-                let prepared = try await Pipeline.prepare(key: key, settings: settings, locator: RepoLocator(), worktree: true, log: log)
+                let prepared = try await Pipeline.prepare(key: key, settings: settings, locator: RepoLocator(), log: log)
+                let workspace: Workspace
+                do {
+                    workspace = try await Pipeline.checkOut(prepared, log: log)
+                } catch {
+                    await WorkspaceBuilder.remove(prepared.workspace)
+                    throw error
+                }
                 var review = Review(pr: prepared.pr, options: options,
                                     command: ReviewPlugin.command(level: options.effort, number: key.number, focus: options.focus),
                                     place: .background)
-                review.workspace = prepared.workspace
+                review.workspace = workspace
                 let outcome = try await ReviewRunner.run(
-                    review, workspace: prepared.workspace,
+                    review, workspace: workspace,
                     claude: ClaudeOptions(path: try Pipeline.claudePath(settings), maxBudgetUSD: options.budget.effective,
                                           timeoutMinutes: options.timeLimit.effective),
                     log: log)
                 review.sessionID = outcome.sessionID
                 review.costUSD = outcome.costUSD
-                let data = try Data(contentsOf: URL(fileURLWithPath: prepared.workspace.claudeDraftPath))
-                review.take(try JSONDecoder().decode(ClaudeDraft.self, from: data), index: DiffIndex(path: prepared.workspace.rawDiffPath))
+                let data = try Data(contentsOf: URL(fileURLWithPath: workspace.claudeDraftPath))
+                review.take(try JSONDecoder().decode(ClaudeDraft.self, from: data), index: DiffIndex(path: workspace.rawDiffPath))
 
                 print("== Summary (\(review.event.label)) ==\n\(review.summary)\n")
                 for comment in review.comments {
@@ -73,9 +80,9 @@ enum Headless {
                     print("Saved as a draft in PRPro.")
                 }
                 if args.contains("--keep") {
-                    print("Worktree kept. Continue with: cd '\(prepared.workspace.worktree)' && claude --resume \(outcome.sessionID)")
+                    print("Checkout kept. Continue with: cd '\(workspace.worktree)' && claude --resume \(outcome.sessionID)")
                 } else {
-                    await WorkspaceBuilder.remove(prepared.workspace)
+                    await WorkspaceBuilder.remove(workspace)
                 }
 
             default:
@@ -96,7 +103,7 @@ enum Headless {
               PRPro --review <owner/repo#N|URL> [--level low|medium|high|xhigh|max] [--focus TEXT]
                                   [--model M] [--budget USD] [--keep] [--save]
                                                     Review a PR in the background and print the draft. Never posts.
-                                                    --keep leaves the worktree for `claude --resume`.
+                                                    --keep leaves the checkout for `claude --resume`.
                                                     --save adds the draft to the app (quit the app first).
 
             Set PRPRO_TOKEN to use that GitHub token instead of the one configured in Settings.

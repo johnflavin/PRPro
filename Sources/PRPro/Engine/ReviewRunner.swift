@@ -11,7 +11,7 @@ struct RunError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Runs a review in the background with `claude -p`, in a temporary checkout. Claude hands over the draft
+/// Runs a review in the background with `claude -p`, in the pull request's checkout. Claude hands over the draft
 /// through the submit_review tool, which writes it to the workspace.
 enum ReviewRunner {
     struct Outcome: Sendable {
@@ -25,13 +25,11 @@ enum ReviewRunner {
         var args = [
             "-p", review.command ?? "",
             "--output-format", "stream-json", "--verbose",
-            // Ignore the repository's settings and MCP servers; allow only reading, and the commands the review needs.
-            "--restricted", "--strict-mcp-config",
+            // Allow only reading, and the commands the review needs.
             "--tools", "Read,Grep,Glob,Bash,Skill,Agent,ToolSearch",
             "--permission-mode", "dontAsk",
         ]
-        args += ReviewPlugin.claudeArguments(review: review, draftPath: workspace.claudeDraftPath, sessionID: session,
-                                             alsoAllowed: ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"])
+        args += ReviewPlugin.claudeArguments(review: review, workspace: workspace, sessionID: session, restricted: true)
         if claude.maxBudgetUSD > 0 { args += ["--max-budget-usd", String(format: "%.2f", claude.maxBudgetUSD)] }
         try? FileManager.default.removeItem(atPath: workspace.claudeDraftPath)
 
@@ -111,6 +109,8 @@ enum ReviewRunner {
             return "Start a subagent: \(input["description"] as? String ?? "")"
         case ReviewPlugin.submitTool:
             return "Give PRPro the draft"
+        case ReviewPlugin.discussionTool:
+            return "Read the pull request's discussion"
         default:
             return tool
         }

@@ -50,15 +50,22 @@ private struct AllReviewsSettings: View {
                 Picker("Model", selection: modelName) {
                     ForEach(modelChoices(including: modelName.wrappedValue), id: \.self) { Text(modelLabel($0)).tag($0) }
                 }
-                Picker("Run reviews you start in", selection: $model.settings.runIn) {
+                Picker("Run reviews in", selection: $model.settings.runIn) {
                     Text("A herdr tab, when herdr is open").tag(ReviewPlace.herdr)
                     Text(ReviewPlace.background.label).tag(ReviewPlace.background)
                 }
             }
             Section("Instructions for every review") {
-                TextEditor(text: $model.settings.skillInstructions)
-                    .frame(height: 110)
+                TextEditor(text: Binding(
+                    get: { model.settings.reviewInstructionsText },
+                    set: { model.settings.reviewInstructions = $0 == ReviewPlugin.defaultInstructions ? nil : $0 }))
+                    .frame(height: 200)
                     .editorChrome()
+                HStack {
+                    Spacer()
+                    Button("Restore Default") { model.settings.reviewInstructions = nil }
+                        .disabled(model.settings.reviewInstructions == nil)
+                }
                 DisclosureGroup(isExpanded: $showingSkill) {
                     Text(ReviewPlugin.requiredSkill)
                         .font(.callout.monospaced())
@@ -106,10 +113,12 @@ private struct AutomaticReviewsSettings: View {
                 LabeledContent {
                     LimitControl(limit: defaultsBinding(model, \.budget), unit: .dollars)
                 } label: {
-                    InfoLabel("Cost limit", info: "Measured at API prices. With a subscription, reviews count against your usage limits instead.")
+                    InfoLabel("Cost limit", info: "Only for reviews in the background. Measured at API prices; with a subscription, reviews count against your usage limits instead.")
                 }
-                LabeledContent("Time limit") {
+                LabeledContent {
                     LimitControl(limit: defaultsBinding(model, \.timeLimit), unit: .minutes)
+                } label: {
+                    InfoLabel("Time limit", info: "Only for reviews in the background.")
                 }
                 LabeledContent("Reviews at once") {
                     HStack(spacing: 6) {

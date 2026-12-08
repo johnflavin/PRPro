@@ -93,6 +93,9 @@ final class AppModel {
     @ObservationIgnored private var followTask: Task<Void, Never>?
     /// The draft file last read for each review, to tell when Claude submits a new one.
     @ObservationIgnored private var draftFiles: [UUID: Data] = [:]
+    /// The last change to checkouts. Each waits for the one before, so a discarded review's checkout is gone before
+    /// the next review of the pull request makes its own.
+    @ObservationIgnored private var checkoutChanges: Task<Void, Never>?
     @ObservationIgnored private var credentials: GitHubCredentials?
     @ObservationIgnored private var diffIndexes: [String: DiffIndex] = [:]
     @ObservationIgnored private var renderedMarkdown: [String: String] = [:]
@@ -735,21 +738,21 @@ final class AppModel {
         draftScrollRequest = UUID()
     }
 
-    /// Starts a review. Without a command, Claude runs `/prpro:review` at the options' level and focus. Reviews the user
-    /// starts run in herdr unless told otherwise; automatic ones run in the background.
+    /// Starts a review. Without a command, Claude runs `/prpro:review` at the options' level and focus, where the settings
+    /// say unless told otherwise. Automatic reviews, and those in the background, wait for a free place among the
+    /// reviews at once.
     func startReview(_ pr: PullRequest, options: ReviewOptions, command: String? = nil, place: ReviewPlace? = nil,
                      automatic: Bool = false) {
         for review in reviews where review.pr.key == pr.key && [.drafted, .failed].contains(review.status) {
             dismiss(review.id)
         }
         let command = command ?? ReviewPlugin.command(level: options.effort, number: pr.key.number, focus: options.focus)
-        let review = Review(pr: pr, options: options, command: command,
-                            place: place ?? (automatic ? .background : settings.runIn), automatic: automatic)
+        let review = Review(pr: pr, options: options, command: command, place: place ?? settings.runIn, automatic: automatic)
         reviews.insert(review, at: 0)
-        if review.runsIn == .herdr {
-            launch(review.id)
-        } else {
+        if review.waitsForPlace {
             pump()
+        } else {
+            launch(review.id)
         }
     }
 
@@ -831,7 +834,7 @@ final class AppModel {
 
     /// Continues a background review's Claude session in a herdr tab, where Claude can revise the draft.
     func discussInHerdr(_ id: UUID) {
-        guard let review = review(id), review.herdr == nil, let workspace = review.workspace, workspace.hasWorktree != false,
+        guard let review = review(id), review.herdr == nil, let workspace = review.workspace, workspace.hasCheckout,
               let session = review.sessionID, !openingHerdr.contains(id) else { return }
         guard let herdr = Herdr.locate(settings) else {
             update(id) { $0.error = "Couldn't find herdr. Set the path to herdr-app in Settings → Local Setup." }
@@ -846,6 +849,9 @@ final class AppModel {
         Task {
             defer { openingHerdr.remove(id) }
             do {
+                if let github = try? await gitHub() {
+                    await Pipeline.saveDiscussion(review.pr.key, to: workspace, github: github)
+                }
                 let tab = try await Pipeline.discussInHerdr(review, workspace: workspace, sessionID: session, herdr: herdr,
                                                             claude: try Pipeline.claudePath(settings))
                 update(id) { $0.herdr = tab; $0.place = .herdr; $0.error = nil }
@@ -890,10 +896,11 @@ final class AppModel {
         }
     }
 
+    /// Starts queued reviews while there are fewer running than the reviews at once.
     private func pump() {
-        let running = reviews.filter { $0.runsIn == .background && ($0.status == .preparing || $0.status == .running) }
+        let running = reviews.filter { $0.waitsForPlace && ($0.status == .preparing || $0.status == .running) }
         var free = settings.maxConcurrent - running.count
-        for review in reviews.reversed() where review.runsIn == .background && review.status == .queued && free > 0 {
+        for review in reviews.reversed() where review.waitsForPlace && review.status == .queued && free > 0 {
             free -= 1
             launch(review.id)
         }
@@ -922,17 +929,21 @@ final class AppModel {
                     update(id) { $0.place = .background }
                 }
             }
-            let prepared = try await Pipeline.prepare(key: review.pr.key, settings: settings, locator: locator,
-                                                      worktree: herdr == nil, log: log)
+            let prepared = try await Pipeline.prepare(key: review.pr.key, settings: settings, locator: locator, log: log)
             update(id) {
                 $0.pr = prepared.pr
                 $0.workspace = prepared.workspace
-                $0.status = .running
+            }
+            try Task.checkCancellation()
+            let workspace = try await changeCheckouts { try await Pipeline.checkOut(prepared, log: log) }.value
+            update(id) {
+                $0.workspace = workspace
+                if $0.status == .preparing { $0.status = .running }
             }
             try Task.checkCancellation()
             review = self.review(id) ?? review
             if let herdr {
-                let started = try await Pipeline.startInHerdr(review, workspace: prepared.workspace, herdr: herdr,
+                let started = try await Pipeline.startInHerdr(review, workspace: workspace, herdr: herdr,
                                                               claude: try Pipeline.claudePath(settings), log: log)
                 update(id) {
                     $0.herdr = started.tab
@@ -943,13 +954,13 @@ final class AppModel {
                 let limits = limits(for: review)
                 let claude = ClaudeOptions(path: try Pipeline.claudePath(settings), maxBudgetUSD: limits.budget,
                                            timeoutMinutes: limits.minutes)
-                let outcome = try await ReviewRunner.run(review, workspace: prepared.workspace, claude: claude, log: log)
+                let outcome = try await ReviewRunner.run(review, workspace: workspace, claude: claude, log: log)
                 update(id) {
                     $0.sessionID = outcome.sessionID
                     $0.costUSD = outcome.costUSD
                 }
                 importDraft(id)
-                finishBackground(id)
+                finishDraft(id)
             }
         } catch {
             let cancelled = Task.isCancelled || error is CancellationError
@@ -969,8 +980,8 @@ final class AppModel {
         pump()
     }
 
-    /// Posts an automatic review if its settings say to.
-    private func finishBackground(_ id: UUID) {
+    /// Posts an automatic review if its settings say to, and otherwise says the draft is ready.
+    private func finishDraft(_ id: UUID) {
         guard let review = review(id), review.status == .drafted else { return }
         switch review.completion ?? .keep {
         case .keep:
@@ -1001,6 +1012,7 @@ final class AppModel {
                     self.importDraft(review.id)
                 }
                 await self.followHerdr()
+                self.pump()
             }
         }
     }
@@ -1029,8 +1041,13 @@ final class AppModel {
                 }
             }
         }
-        if first, review.runsIn == .herdr, settings.notify, !NSApp.isActive {
-            Notifier.post(title: "Claude's draft is ready", body: "\(review.pr.key.id): \(review.pr.title)")
+        // A background review finishes when Claude exits; one in herdr, with its first draft.
+        if first, review.runsIn == .herdr {
+            if review.automatic {
+                finishDraft(id)
+            } else if settings.notify, !NSApp.isActive {
+                Notifier.post(title: "Claude's draft is ready", body: "\(review.pr.key.id): \(review.pr.title)")
+            }
         }
     }
 
@@ -1044,6 +1061,10 @@ final class AppModel {
             // Claude reports no status while it starts up, and none after it exits, leaving its shell.
             if let terminal, terminal.status != nil || review.agentStatus == nil {
                 if review.agentStatus != terminal.status { update(review.id) { $0.agentStatus = terminal.status } }
+                if terminal.status == "blocked", review.agentStatus != "blocked", review.automatic, review.status == .running,
+                   settings.notify {
+                    Notifier.post(title: "Claude is waiting for you in herdr", body: "\(review.pr.key.id): \(review.pr.title)")
+                }
                 continue
             }
             update(review.id) {
@@ -1082,7 +1103,19 @@ final class AppModel {
         guard let workspace = review(id)?.workspace else { return }
         update(id) { $0.workspace = nil }
         draftFiles[id] = nil
-        Task.detached { await WorkspaceBuilder.remove(workspace) }
+        changeCheckouts { await WorkspaceBuilder.remove(workspace) }
+    }
+
+    /// Makes a change to checkouts once the ones asked for before it are done.
+    @discardableResult
+    private func changeCheckouts<T: Sendable>(_ change: @escaping @Sendable () async throws -> T) -> Task<T, Error> {
+        let previous = checkoutChanges
+        let task = Task.detached {
+            await previous?.value
+            return try await change()
+        }
+        checkoutChanges = Task { _ = try? await task.value }
+        return task
     }
 
     /// Reviews that were starting or running in the background when PRPro quit have stopped; those in herdr carry on.
@@ -1110,7 +1143,9 @@ final class AppModel {
                 reviews[i].workspace = nil
             }
         }
-        Task.detached { await WorkspaceBuilder.cleanOrphans(keeping: keep) }
+        let checkouts = Set(reviews.compactMap { $0.workspace?.worktree })
+        let kept = keep
+        changeCheckouts { await WorkspaceBuilder.cleanOrphans(keeping: kept, checkouts: checkouts) }
     }
 
     // MARK: - Markdown
@@ -1150,12 +1185,12 @@ final class AppModel {
             autoQueue()
         }
         if settings.maxConcurrent != old.maxConcurrent { pump() }
-        if settings.skillInstructions != old.skillInstructions { installPlugin() }
+        if settings.reviewInstructionsText != old.reviewInstructionsText { installPlugin() }
     }
 
     private func installPlugin() {
         do {
-            try ReviewPlugin.install(instructions: settings.skillInstructions)
+            try ReviewPlugin.install(instructions: settings.reviewInstructionsText)
         } catch {
             NSLog("Couldn't write the review plugin: \(error)")
         }

@@ -138,7 +138,7 @@ struct DraftCard: View {
     private var actions: some View {
         if review.herdr != nil {
             Button("Show in herdr") { model.showInHerdr(review.id) }
-        } else if review.sessionID != nil, review.workspace?.hasWorktree == true {
+        } else if review.sessionID != nil, review.workspace?.hasCheckout == true {
             Button("Discuss in herdr") { model.discussInHerdr(review.id) }
                 .disabled(model.openingHerdr.contains(review.id))
                 .help("Continue Claude's session in a herdr tab, where it can revise the draft")

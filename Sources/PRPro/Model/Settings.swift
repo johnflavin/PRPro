@@ -336,7 +336,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     var claudePath = ""
     var ghPath = ""
     var herdrPath = ""
-    /// Added to the end of the review skill.
+    /// The review skill's instructions, when changed from PRPro's.
+    var reviewInstructions: String?
+    /// What earlier versions added after their fixed instructions, which are now PRPro's editable default.
     var skillInstructions = ""
     /// Where reviews I start run.
     var runIn = ReviewPlace.herdr
@@ -395,7 +397,15 @@ struct AppSettings: Codable, Equatable, Sendable {
         }
         reviewDefaults.instructions = ""
         repos = repos.filter { $0.value != ReviewPolicy() }
+        let added = skillInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !added.isEmpty {
+            reviewInstructions = (reviewInstructions ?? ReviewPlugin.defaultInstructions) + "\n\n" + added
+        }
+        skillInstructions = ""
     }
+
+    /// The review skill's instructions.
+    var reviewInstructionsText: String { reviewInstructions ?? ReviewPlugin.defaultInstructions }
 }
 
 // MARK: - Repositories

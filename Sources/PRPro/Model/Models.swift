@@ -52,6 +52,8 @@ struct PullRequest: Codable, Hashable, Sendable, Identifiable {
     var createdAt: Date? = nil
     /// "open", "closed" or "merged".
     var state: String? = nil
+    /// The owner/repo the head branch is in, when known; another repository's for a pull request from a fork.
+    var headRepo: String? = nil
 
     var id: String { key.id }
     var isOpen: Bool { state == nil || state == "open" }
@@ -243,16 +245,27 @@ struct LogEntry: Codable, Hashable, Sendable, Identifiable {
     static func error(_ text: String) -> LogEntry { LogEntry(kind: .error, text: text) }
 }
 
-/// A review's working files: the pull request's diff, Claude's draft, and for background reviews a checkout.
+/// A review's working files (the pull request's diff, its discussion and Claude's draft) and the checkout of the pull
+/// request's branch that Claude runs in.
 struct Workspace: Codable, Hashable, Sendable {
     var repoPath: String
     var runDir: String
     var mergeBase = ""
-    /// Background reviews run in a temporary checkout of the pull request's head.
+    /// Set by versions that kept background reviews' checkouts in `runDir/src`.
     var hasWorktree: Bool?
+    var checkout: String?
+    /// Whether PRPro added the checkout's worktree, and so removes it with the review.
+    var madeWorktree: Bool?
+    /// The branch PRPro created for the checkout, and the commit it created it at. PRPro deletes the branch with the
+    /// review if it's still there.
+    var madeBranch: String?
+    var madeBranchAt: String?
 
-    var worktree: String { runDir + "/src" }
+    var worktree: String { checkout ?? runDir + "/src" }
+    var hasCheckout: Bool { checkout != nil || hasWorktree == true }
     var rawDiffPath: String { runDir + "/raw.diff" }
+    /// The pull request's description, reviews and comments, for the get_discussion tool.
+    var discussionPath: String { runDir + "/discussion.md" }
     /// Where Claude's submit_review tool writes the draft.
     var claudeDraftPath: String { runDir + "/claude-draft.json" }
 }
@@ -395,6 +408,9 @@ struct Review: Codable, Identifiable, Sendable {
     }
 
     var runsIn: ReviewPlace { place ?? .background }
+
+    /// Whether the review waits its turn among the reviews at once, rather than starting when asked.
+    var waitsForPlace: Bool { automatic || runsIn == .background }
 
     var summaryText: String { Quoting.compose(words: summaryWords, claude: summary, quoted: summaryUnquoted != true) }
 

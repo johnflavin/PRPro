@@ -13,12 +13,14 @@ reviews them with your local `claude` CLI.
 - Review settings (model, level, limits, a focus for the review command, automatic reviews, and what happens to a
   finished review) apply to all repositories and can be overridden per organization and per repository
   (Settings → Reviews).
-- Reviews with Claude Code's `/code-review`, through a small plugin that hands the findings back to the app. Reviews
-  you start run in a tab in the [herdr](https://herdr.dev) app at the repository, where you can talk to Claude; automatic
-  reviews, and reviews when herdr isn't open, run `claude -p` in a temporary worktree of your local clone, where Claude can
-  only read. Both use your existing Claude login. Repositories without a local clone are cloned into
-  `~/Library/Application Support/PRPro/clones`.
-- The draft appears at the end of the conversation, with Claude's text quoted below room for your own words.
+- Reviews with Claude Code's `/code-review`, through a small plugin that hands the findings back to the app. Its
+  instructions can be changed in Settings → Reviews. Reviews run in a checkout of the pull request's branch: where the branch
+  is already checked out, or else a new worktree in the repository's `.worktrees` folder, which goes when the review does.
+  They run in a tab in the [herdr](https://herdr.dev) app, where you can talk to Claude, or with `claude -p` in the
+  background when herdr isn't open, where Claude can only read. Both use your existing Claude login. Repositories without a
+  local clone are cloned into `~/Library/Application Support/PRPro/clones`.
+- The draft appears at the end of the conversation, with Claude's text quoted below room for your own words. Post it, or
+  send it as a pending review to finish on GitHub.
 
 ## Build and run
 

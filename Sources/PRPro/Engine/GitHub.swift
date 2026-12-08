@@ -323,8 +323,10 @@ private struct RESTPull: Decodable {
     let requested_teams: [Team]?
 
     struct Ref: Decodable {
+        struct Repo: Decodable { let full_name: String }
         let sha: String
         let ref: String
+        let repo: Repo?
     }
 
     struct Team: Decodable { let slug: String }
@@ -350,7 +352,8 @@ private struct RESTPull: Decodable {
             requestedTeams: (requested_teams ?? []).map { "\(key.owner)/\($0.slug)" },
             bodyHTML: body_html,
             createdAt: created_at.flatMap { ISO8601DateFormatter().date(from: $0) },
-            state: merged_at != nil ? "merged" : state
+            state: merged_at != nil ? "merged" : state,
+            headRepo: head.repo?.full_name
         )
     }
 }

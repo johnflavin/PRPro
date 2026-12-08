@@ -68,7 +68,12 @@ enum DebugHooks {
                     let parts = value.components(separatedBy: "|")
                     if parts.count == 3 {
                         Task {
-                            let place = try? await herdr.place(repoPath: parts[0], branch: parts[1])
+                            var checkout = parts[0]
+                            if let git = Git.make(),
+                               let found = await WorkspaceBuilder.worktree(of: parts[0], branch: parts[1], git: git) {
+                                checkout = found
+                            }
+                            let place = try? await herdr.place(checkout: checkout)
                             try? "\(place?.spaceID ?? "new space") \(place?.cwd ?? "failed")\n"
                                 .write(toFile: parts[2], atomically: true, encoding: .utf8)
                         }
