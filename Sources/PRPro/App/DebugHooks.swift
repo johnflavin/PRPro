@@ -19,6 +19,7 @@ enum DebugHooks {
                 if let sort = info["sort"].flatMap(ListSort.init(rawValue:)) { model.sort = sort }
                 if let id = info["markUnread"] { model.setUnread(id, true) }
                 if let id = info["markRead"] { model.setUnread(id, false) }
+                if let box = info["markAllRead"].flatMap(Mailbox.init(rawValue:)) { model.markAllRead(box) }
                 if let id = info["toggleWatch"] { model.toggleWatching(id) }
                 if let size = info["resize"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
                    let window = mainWindow {

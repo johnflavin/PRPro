@@ -40,6 +40,9 @@ struct PRProApp: App {
                     if let item { model.setUnread(item.id, !item.unread) }
                 }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
+                Button("Mark All in \(model.mailbox.title) as Read") { model.markAllRead(model.mailbox) }
+                    .keyboardShortcut("u", modifiers: [.command, .shift, .option])
+                    .disabled(!model.hasUnread(model.mailbox))
                 Divider()
                 let review = item.flatMap { model.activeReview($0.id) }
                 Button("Review with Claude") { if let item { model.quickReview(item) } }

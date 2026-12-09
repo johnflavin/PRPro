@@ -39,13 +39,17 @@ struct SidebarView: View {
             Section("Pull Requests") {
                 ForEach(Mailbox.fixed, id: \.self) { box in
                     row(box)
+                        .contextMenu { markAllRead(box) }
                 }
                 row(.claudeReviews)
+                    .contextMenu { markAllRead(.claudeReviews) }
             }
             Section {
                 ForEach(model.settings.sidebarRepos, id: \.self) { slug in
                     row(.repo(slug))
                         .contextMenu {
+                            markAllRead(.repo(slug))
+                            Divider()
                             Button("Settings for \(slug)…") { model.showRepositorySettings(slug) }
                             Divider()
                             Button("Remove Repository") { model.unfollowRepository(slug) }
@@ -79,6 +83,11 @@ struct SidebarView: View {
                 .help("Add a pull request")
             }
         }
+    }
+
+    private func markAllRead(_ box: Mailbox) -> some View {
+        Button("Mark All as Read") { model.markAllRead(box) }
+            .disabled(!model.hasUnread(box))
     }
 
     private func row(_ box: Mailbox) -> some View {

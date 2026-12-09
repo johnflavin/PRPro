@@ -219,6 +219,21 @@ final class AppModel {
         tracked[id] = item
     }
 
+    func hasUnread(_ mailbox: Mailbox) -> Bool { items(in: mailbox).contains { $0.unread } }
+
+    func markAllRead(_ mailbox: Mailbox) {
+        let unread = items(in: mailbox).filter(\.unread)
+        guard !unread.isEmpty else { return }
+        let now = Date()
+        var all = tracked
+        for item in unread {
+            all[item.id]?.unread = false
+            all[item.id]?.seenAt = max(now, item.status.othersActivityAt ?? .distantPast)
+        }
+        if let kept = keptUnread, all[kept]?.unread == false { keptUnread = nil }
+        tracked = all
+    }
+
     func toggleWatching(_ id: String) {
         guard let item = tracked[id] else { return }
         setAttention(id, item.attention == .watching ? .other : .watching)
@@ -432,6 +447,11 @@ final class AppModel {
                     item.unread = true
                     news.append(("Review requested again", "\(item.id): \(item.pr.title)"))
                 }
+            }
+            // Merging marks a pull request read; only activity after the merge makes it unread again.
+            if item.status.state == .merged, let mergedAt = item.status.closedAt, (item.seenAt ?? .distantPast) < mergedAt {
+                item.unread = false
+                item.seenAt = mergedAt
             }
             if item.attention != .ignored, let at = item.status.othersActivityAt, at > (item.seenAt ?? .distantPast) {
                 if id == selection && keptUnread != id && NSApp.isActive {
