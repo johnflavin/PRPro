@@ -105,6 +105,8 @@ final class AppModel {
     @ObservationIgnored private var hasChecked: Bool
     @ObservationIgnored private var legacy: LegacyLists?
     @ObservationIgnored private var pollAgain = false
+    /// Asks the next check to refresh ignored pull requests too.
+    @ObservationIgnored private var pollEverything = false
     /// Incremented when the GitHub sign-in settings change, so checks begun before then are discarded.
     @ObservationIgnored private var authGeneration = 0
     @ObservationIgnored private var editingAuth = false
@@ -287,6 +289,13 @@ final class AppModel {
         }
     }
 
+    /// Checks every tracked pull request and reloads the conversation on screen.
+    func checkNow() {
+        pollEverything = true
+        if let selection { loadConversation(selection) }
+        Task { await poll() }
+    }
+
     func poll() async {
         if isPolling {
             pollAgain = true
@@ -295,16 +304,20 @@ final class AppModel {
         // While the GitHub settings are being edited, wait for them to settle.
         if editingAuth, let changed = authChangedAt, Date().timeIntervalSince(changed) < 600 { return }
         isPolling = true
+        let everything = pollEverything
+        pollEverything = false
         let generation = authGeneration
         let settings = settings
         do {
             let credentials = try await GitHubCredentials.resolve(settings)
             let github = GitHub(credentials: credentials)
             let result = try await github.search(follow: settings.followedScopes, days: settings.watchDays)
-            // Open pull requests the searches didn't find, except ignored ones refreshed in the last few hours.
+            // Open pull requests the searches didn't find, except ignored ones refreshed in the last few hours unless
+            // checking everything.
             let recent = Date().addingTimeInterval(-6 * 3600)
             let stale = tracked.values.filter { item in
-                item.isOpen && result.found[item.id] == nil && (item.attention != .ignored || item.refreshedAt < recent)
+                item.isOpen && result.found[item.id] == nil
+                    && (everything || item.attention != .ignored || item.refreshedAt < recent)
             }
             let refreshed = await github.refresh(stale.map { ($0.nodeID, $0.pr.key.owner) })
             var legacyAdded: [FetchedPR] = []

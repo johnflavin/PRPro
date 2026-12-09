@@ -23,7 +23,7 @@ struct PRProApp: App {
                 Button("Add Repository…") { model.showAddRepository() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Divider()
-                Button("Check GitHub") { Task { await model.poll() } }
+                Button("Check GitHub") { model.checkNow() }
                     .keyboardShortcut("r")
             }
             CommandMenu("Pull Request") {

@@ -154,6 +154,7 @@ struct PRListView: View {
         .overlay {
             if items.isEmpty { emptyState }
         }
+        .pullToRefresh { model.checkNow() }
         .navigationTitle(model.mailbox.title)
         .navigationSubtitle(model.filter != .all ? model.filter.label
                             : model.mailbox == .claudeReviews ? "Running, waiting for you, or ready to post" : "")
