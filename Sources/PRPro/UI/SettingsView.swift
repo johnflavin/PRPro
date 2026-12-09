@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsTab: String {
-    case general, github, reviews, repositories, local
+    case general, unread, github, reviews, repositories, local
 
     static let key = "settingsTab"
 }
@@ -14,6 +14,9 @@ struct SettingsView: View {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+            UnreadSettings()
+                .tabItem { Label("Unread", systemImage: "app.badge") }
+                .tag(SettingsTab.unread)
             GitHubSettings()
                 .tabItem { Label("GitHub", systemImage: "person.badge.key") }
                 .tag(SettingsTab.github)

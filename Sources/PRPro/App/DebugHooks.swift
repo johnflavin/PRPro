@@ -95,6 +95,7 @@ enum DebugHooks {
                 if let slug = info["repoSelection"] { UserDefaults.standard.set(slug, forKey: RepositorySettings.selectionKey) }
                 if let tab = info["settingsTab"] { UserDefaults.standard.set(tab, forKey: SettingsTab.key) }
                 if let tab = info["reviewsTab"] { UserDefaults.standard.set(tab, forKey: "reviewSettingsTab") }
+                if let tab = info["repoTab"] { UserDefaults.standard.set(tab, forKey: RepositorySettings.tabKey) }
                 if let editing = info["editingAuth"] { model.setEditingAuth(editing == "1") }
                 if info["authChanged"] == "1" { model.githubAuthChanged() }
                 if let path = info["dumpMenu"] {

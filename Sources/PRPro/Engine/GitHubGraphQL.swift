@@ -471,7 +471,7 @@ private struct PRNode: Decodable {
         status.labels = labels?.items ?? []
         status.comments = comments?.totalCount ?? 0
         status.reviewers = reviewers(requested: requested)
-        (status.activity, status.othersActivityAt) = Self.activity(activity?.items ?? [], isViewer: isViewer)
+        (status.activity, status.othersActivityAt, status.events) = Self.activity(activity?.items ?? [], isViewer: isViewer)
         // Requests of a team count only when I'm not requested by name.
         let requestTimes = (requests?.items ?? []).filter { event in
             guard let reviewer = event.requestedReviewer else { return false }
@@ -505,8 +505,9 @@ private struct PRNode: Decodable {
         return result
     }
 
-    /// The latest activity not by a bot, and when someone other than the viewer or a bot last did something other than merge or close.
-    private static func activity(_ nodes: [ActivityNode], isViewer: (String?) -> Bool) -> (Activity?, Date?) {
+    /// The latest activity not by a bot, when someone other than the viewer or a bot last did something other than merge or close,
+    /// and everything recent.
+    private static func activity(_ nodes: [ActivityNode], isViewer: (String?) -> Bool) -> (Activity?, Date?, [Activity]) {
         var entries: [Activity] = []
         for node in nodes {
             let actor: Actor?
@@ -541,18 +542,20 @@ private struct PRNode: Decodable {
             case "HeadRefForcePushedEvent": (actor, at, kind) = (node.actor, node.createdAt, .pushed)
             default: continue
             }
-            guard let actor, let at, !actor.isBot else { continue }
+            guard let actor, let at else { continue }
             if kind == .pushed, let last = entries.last, last.kind == .pushed, last.actor == actor.login {
                 entries[entries.count - 1].count += 1
                 entries[entries.count - 1].at = max(last.at, at)
                 continue
             }
             let text = excerpt?.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            entries.append(Activity(kind: kind, actor: actor.login, at: at, excerpt: text.map { String($0.prefix(160)) }))
+            entries.append(Activity(kind: kind, actor: actor.login, at: at, excerpt: text.map { String($0.prefix(160)) },
+                                    byBot: actor.isBot ? true : nil))
         }
-        let latest = entries.max { $0.at < $1.at }
-        let others = entries.filter { !isViewer($0.actor) && $0.kind != .merged && $0.kind != .closed }.map(\.at).max()
-        return (latest, others)
+        let people = entries.filter { $0.byBot != true }
+        let latest = people.max { $0.at < $1.at }
+        let others = people.filter { !isViewer($0.actor) && $0.kind != .merged && $0.kind != .closed }.map(\.at).max()
+        return (latest, others, entries)
     }
 }
 

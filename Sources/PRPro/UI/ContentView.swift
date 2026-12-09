@@ -334,10 +334,8 @@ struct PRDisplayState {
         let status = item.status
         let mine = item.isMine
         let myReview = status.reviewers.first { $0.login.caseInsensitiveCompare(viewer) == .orderedSame }
-        let conflicts = status.mergeable == "CONFLICTING"
-        let checksOK = status.checks == nil || status.checks == "SUCCESS"
-        let awaitingReview = status.reviewers.contains { $0.state == "REQUESTED" }
-        let approved = status.reviewDecision == "APPROVED" || (status.reviewDecision == nil && !awaitingReview)
+        let conflicts = status.conflicting
+        let awaitingReview = status.awaitingReview
         detail = status.activity?.summary(viewer: viewer) ?? "Opened by \(item.pr.author)"
         switch status.state {
         case .merged:
@@ -351,7 +349,7 @@ struct PRDisplayState {
                 (symbol, color, text) = ("eye", .blue, "Your review is requested")
             } else if status.reviewDecision == "CHANGES_REQUESTED" {
                 (symbol, color, text) = ("exclamationmark.circle", .orange, "Changes requested")
-            } else if approved && checksOK && !conflicts {
+            } else if status.readyToMerge {
                 (symbol, color, text) = ("checkmark.circle.fill", .green, "Ready to merge")
             } else if status.reviewDecision == "APPROVED" {
                 (symbol, color, text) = ("checkmark.circle", .secondary, "Approved")

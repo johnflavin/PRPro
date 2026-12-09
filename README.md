@@ -8,7 +8,8 @@ reviews them with your local `claude` CLI.
   and any pull request you add by URL.
 - Sorts them into Watching, Other and Ignored, like mailboxes. Where a pull request starts is set in
   Settings → Reviews; move it with the toolbar. Merged and closed pull requests go to the Archive.
-- Marks pull requests with new activity from others as unread.
+- Marks pull requests unread when something chosen in Settings → Unread happens, with separate choices for
+  Watching and Other. A repository can have its own choices (Settings → Repositories).
 - Checks GitHub using personal access tokens kept in the keychain, or optionally your `gh` login (Settings → GitHub).
 - Review settings (model, level, limits, a focus for the review command, automatic reviews, and what happens to a
   finished review) apply to all repositories and can be overridden per organization and per repository

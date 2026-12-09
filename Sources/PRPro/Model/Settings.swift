@@ -162,6 +162,113 @@ struct VerdictRules: Codable, Equatable, Sendable {
     }
 }
 
+/// Something that can make a pull request unread.
+enum UnreadEvent: String, Codable, CaseIterable, Identifiable, Sendable {
+    case opened, requested, teamRequested, readyForReview
+    case commented, approved, changesRequested, pushed, reopened
+    /// Counts what bots do like what people do.
+    case bots
+    case checksFailed, conflicts, readyToMerge
+
+    static let arrival: [UnreadEvent] = [.opened, .requested, .teamRequested, .readyForReview]
+    static let people: [UnreadEvent] = [.commented, .approved, .changesRequested, .pushed, .reopened, .bots]
+    static let status: [UnreadEvent] = [.checksFailed, .conflicts, .readyToMerge]
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .opened: "A pull request is opened in a repository I follow"
+        case .requested: "My review is requested"
+        case .teamRequested: "My team’s review is requested"
+        case .readyForReview: "A draft is marked ready for review"
+        case .commented: "Someone comments"
+        case .approved: "Someone approves"
+        case .changesRequested: "Someone requests changes"
+        case .pushed: "Someone pushes commits"
+        case .reopened: "Someone reopens it"
+        case .bots: "Also when a bot does any of these"
+        case .checksFailed: "Checks fail"
+        case .conflicts: "Conflicts appear"
+        case .readyToMerge: "It becomes ready to merge"
+        }
+    }
+
+    /// For a notification.
+    var title: String {
+        switch self {
+        case .checksFailed: "Checks failed"
+        case .conflicts: "Conflicts"
+        case .readyToMerge: "Ready to merge"
+        default: "Pull request updated"
+        }
+    }
+}
+
+/// What merging or closing does to a pull request's unread mark.
+enum FinishedRule: String, Codable, CaseIterable, Identifiable, Sendable {
+    case unread, read, leave
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .unread: "Mark as Unread"
+        case .read: "Mark as Read"
+        case .leave: "Leave as It Is"
+        }
+    }
+}
+
+/// Which events make a pull request unread or read.
+struct UnreadRules: Codable, Equatable, Sendable {
+    var watching = UnreadRules.usual
+    var other = UnreadRules.usual
+    var merged = FinishedRule.read
+    var closed = FinishedRule.leave
+    /// Commenting, reviewing or pushing on GitHub marks the pull request read.
+    var readOnOwnActivity = false
+
+    static let usual: Set<UnreadEvent> = [.opened, .requested, .teamRequested, .readyForReview,
+                                          .commented, .approved, .changesRequested, .pushed, .reopened]
+
+    init() {}
+
+    func events(for attention: Attention) -> Set<UnreadEvent> {
+        switch attention {
+        case .watching: watching
+        case .other: other
+        case .ignored: []
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case watching, other, merged, closed, readOnOwnActivity
+    }
+
+    /// Also reads rules saved by versions with other events.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func events(_ key: CodingKeys) -> Set<UnreadEvent>? {
+            (try? values.decode([String].self, forKey: key)).map { Set($0.compactMap(UnreadEvent.init(rawValue:))) }
+        }
+        watching = events(.watching) ?? watching
+        other = events(.other) ?? other
+        merged = (try? values.decode(FinishedRule.self, forKey: .merged)) ?? merged
+        closed = (try? values.decode(FinishedRule.self, forKey: .closed)) ?? closed
+        readOnOwnActivity = (try? values.decode(Bool.self, forKey: .readOnOwnActivity)) ?? readOnOwnActivity
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(watching.map(\.rawValue).sorted(), forKey: .watching)
+        try values.encode(other.map(\.rawValue).sorted(), forKey: .other)
+        try values.encode(merged, forKey: .merged)
+        try values.encode(closed, forKey: .closed)
+        try values.encode(readOnOwnActivity, forKey: .readOnOwnActivity)
+    }
+}
+
 struct Limit: Codable, Equatable, Sendable {
     var on: Bool
     var value: Double
@@ -170,7 +277,7 @@ struct Limit: Codable, Equatable, Sendable {
     var effective: Double { on ? max(0, value) : 0 }
 }
 
-/// Review settings for all repositories or for one. A nil value in a repository's follows all repositories'.
+/// Settings for all repositories or for one. A nil value in a repository's follows all repositories'.
 struct ReviewPolicy: Codable, Equatable, Sendable {
     /// List every open pull request. Repositories only.
     var follow: Bool?
@@ -200,6 +307,8 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
     var approve: ApproveRule?
     var footer: String?
 
+    var unreadRules: UnreadRules?
+
     static let builtIn = ReviewPolicy(
         autoReviewDirect: false, autoReviewTeam: false, autoReviewOther: false,
         startDirect: .watching, startTeam: .other, startOther: .other,
@@ -207,7 +316,8 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
         model: "opus", effort: "high",
         budget: Limit(on: true, value: 5), timeLimit: Limit(on: true, value: 30),
         instructions: "",
-        afterManual: .keep, afterAuto: .keep, requestChanges: .important, approve: .nits, footer: "")
+        afterManual: .keep, afterAuto: .keep, requestChanges: .important, approve: .nits, footer: "",
+        unreadRules: UnreadRules())
 
     static let levels = ["low", "medium", "high", "xhigh", "max"]
     static let models = ["opus", "sonnet", "fable", "haiku"]
@@ -271,6 +381,8 @@ struct EffectivePolicy: Sendable {
     }
 
     var verdict: VerdictRules { VerdictRules(requestChanges: self[\.requestChanges], approve: self[\.approve]) }
+
+    var unreadRules: UnreadRules { self[\.unreadRules] }
 
     func options(automatic: Bool) -> ReviewOptions {
         ReviewOptions(model: self[\.model], effort: self[\.effort], budget: self[\.budget], timeLimit: self[\.timeLimit],

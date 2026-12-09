@@ -154,6 +154,7 @@ private struct AutomaticReviewsSettings: View {
 /// Each repository's own settings, in a list like Mail's accounts.
 struct RepositorySettings: View {
     static let selectionKey = "repositorySettingsSelection"
+    static let tabKey = "repositorySettingsTab"
 
     @Environment(AppModel.self) private var model
     @AppStorage(selectionKey) private var stored = ""
@@ -262,6 +263,7 @@ private struct OwnerAvatar: View {
 private struct RepositoryForm: View {
     let slug: String
     @Environment(AppModel.self) private var model
+    @AppStorage(RepositorySettings.tabKey) private var tab = "pulls"
 
     private var own: Binding<ReviewPolicy> {
         Binding(get: { model.settings.ownPolicy(slug) }, set: { model.settings.setOwnPolicy($0, for: slug) })
@@ -271,29 +273,64 @@ private struct RepositoryForm: View {
 
     var body: some View {
         let path = model.repos.first { $0.slug.caseInsensitiveCompare(slug) == .orderedSame }?.path
-        let currentModel = own.wrappedValue.model ?? defaults[\.model]
-        Form {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(slug).font(.title3.weight(.semibold))
+                HStack(spacing: 4) {
+                    if let path {
+                        Text("Clone at \(Tools.abbreviate(path))")
+                        Text("·")
+                    }
+                    Link("Open on GitHub", destination: URL(string: "https://github.com/\(slug)")!)
+                        .foregroundStyle(.tint)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+            TabView(selection: $tab) {
+                pullRequests
+                    .tabItem { Text("Pull Requests") }
+                    .tag("pulls")
+                reviews
+                    .tabItem { Text("Reviews") }
+                    .tag("reviews")
+            }
+            .tabViewStyle(.grouped)
+            HStack {
+                Spacer()
+                Button("Reset to Defaults") { own.wrappedValue = own.wrappedValue.reset }
+                    .disabled(own.wrappedValue == own.wrappedValue.reset)
+            }
+        }
+        .padding(20)
+    }
+
+    private var pullRequests: some View {
+        let custom = own.wrappedValue.unreadRules != nil
+        return Form {
             Section {
                 Toggle("Follow", isOn: Binding(get: { own.wrappedValue.follow == true }, set: { own.wrappedValue.follow = $0 ? true : nil }))
                 DefaultPicker("New pull requests start in", value: own.startOther, inherited: defaults[\.startOther],
                               options: [.watching, .other], label: \.label)
-            } header: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(slug).font(.title3.weight(.semibold)).foregroundStyle(.primary)
-                    HStack(spacing: 4) {
-                        if let path {
-                            Text("Clone at \(Tools.abbreviate(path))")
-                            Text("·")
-                        }
-                        Link("Open on GitHub", destination: URL(string: "https://github.com/\(slug)")!)
-                            .foregroundStyle(.tint)
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Picker("Unread rules", selection: Binding(
+                    get: { custom },
+                    set: { own.wrappedValue.unreadRules = $0 ? defaults.unreadRules : nil })) {
+                    Text("Default").tag(false)
+                    Text("Custom").tag(true)
                 }
-                .padding(.bottom, 6)
             }
-            Section("Reviews") {
+            UnreadRulesSections(rules: Binding(
+                get: { own.wrappedValue.unreadRules ?? defaults.unreadRules },
+                set: { own.wrappedValue.unreadRules = $0 }))
+                .disabled(!custom)
+        }
+        .formStyle(.grouped)
+    }
+
+    private var reviews: some View {
+        let currentModel = own.wrappedValue.model ?? defaults[\.model]
+        return Form {
+            Section {
                 DefaultPicker("Review automatically", value: own.autoReview, inherited: defaults.autoReview,
                               options: AutoReview.allCases, label: \.label)
                 DefaultPicker("Level", value: own.effort, inherited: defaults[\.effort], options: ReviewPolicy.levels) { $0 }
@@ -302,19 +339,11 @@ private struct RepositoryForm: View {
                 DefaultPicker("When an automatic review finishes", value: own.afterAutomatic,
                               inherited: defaults.completion(automatic: true), options: Completion.allCases, label: \.label)
             }
-            Section {
+            Section("Focus") {
                 TextEditor(text: Binding(get: { own.wrappedValue.instructions ?? "" },
                                          set: { own.wrappedValue.instructions = $0.isEmpty ? nil : $0 }))
                     .frame(height: 60)
                     .editorChrome()
-            } header: {
-                Text("Focus")
-            } footer: {
-                HStack {
-                    Spacer()
-                    Button("Reset to Defaults") { own.wrappedValue = own.wrappedValue.reset }
-                        .disabled(own.wrappedValue == own.wrappedValue.reset)
-                }
             }
         }
         .formStyle(.grouped)

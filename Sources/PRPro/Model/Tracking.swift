@@ -65,6 +65,20 @@ struct Activity: Codable, Hashable, Sendable {
     var excerpt: String?
     /// Commits pushed together.
     var count = 1
+    var byBot: Bool?
+
+    /// The unread rule that covers this, if it isn't merging or closing.
+    var unreadEvent: UnreadEvent? {
+        switch kind {
+        case .commented, .reviewed: .commented
+        case .approved: .approved
+        case .changesRequested: .changesRequested
+        case .pushed: .pushed
+        case .reopened: .reopened
+        case .readyForReview: .readyForReview
+        case .merged, .closed: nil
+        }
+    }
 
     func summary(viewer: String) -> String {
         let who = actor.caseInsensitiveCompare(viewer) == .orderedSame ? "You" : actor
@@ -102,10 +116,26 @@ struct PRStatus: Codable, Hashable, Sendable {
     var comments = 0
     /// The latest activity, not counting bots.
     var activity: Activity?
-    /// When someone other than me or a bot last did something, not counting merging or closing. Newer activity makes the pull request unread.
+    /// When someone other than me or a bot last did something, not counting merging or closing.
     var othersActivityAt: Date?
+    /// What anyone did lately, bots included.
+    var events: [Activity]?
     /// When my review was last requested, by name or through a team.
     var lastRequestAt: Date?
+
+    var checksFailing: Bool { checks == "FAILURE" || checks == "ERROR" }
+    var conflicting: Bool { mergeable == "CONFLICTING" }
+    var checksOK: Bool { checks == nil || checks == "SUCCESS" }
+    var awaitingReview: Bool { reviewers.contains { $0.state == "REQUESTED" } }
+    /// Approved or needing no review, with checks passing or absent and no conflicts.
+    var readyToMerge: Bool {
+        (reviewDecision == "APPROVED" || (reviewDecision == nil && !awaitingReview)) && checksOK && !conflicting
+    }
+
+    /// When the latest thing happened, by anyone.
+    var latestEventAt: Date? {
+        ((events ?? []).map(\.at) + [othersActivityAt, closedAt].compactMap { $0 }).max()
+    }
 }
 
 /// A pull request found on GitHub.
@@ -128,6 +158,8 @@ struct TrackedPR: Codable, Identifiable, Sendable {
     var seenAt: Date?
     /// The latest review request when I ignored it, so a later request brings it back.
     var ignoredRequestAt: Date?
+    /// The latest thing I did on GitHub as of the last check.
+    var ownActivityAt: Date?
     var firstSeen = Date()
     var refreshedAt = Date()
 
@@ -147,11 +179,28 @@ struct TrackedPR: Codable, Identifiable, Sendable {
     /// When something last happened, for sorting.
     var lastActivityAt: Date { max(status.activity?.at ?? pr.updatedAt, status.closedAt ?? .distantPast) }
 
-    mutating func update(_ fetched: FetchedPR) {
+    /// A time no earlier than anything that has happened, for marking it all seen.
+    var seenThrough: Date { max(Date(), status.latestEventAt ?? .distantPast) }
+
+    private var mergeReady: Bool { isOpen && !pr.isDraft && status.readyToMerge }
+
+    /// Returns the changes of status that can make a pull request unread.
+    @discardableResult
+    mutating func update(_ fetched: FetchedPR) -> Set<UnreadEvent> {
+        let before = (open: isOpen, failing: status.checksFailing, conflicting: status.conflicting, ready: mergeReady)
+        let known = status.mergeable
         pr = fetched.pr
         nodeID = fetched.nodeID
         status = fetched.status
+        // GitHub doesn't know for a while after each push to either branch.
+        if isOpen, status.mergeable ?? "UNKNOWN" == "UNKNOWN", let known { status.mergeable = known }
         refreshedAt = Date()
+        guard before.open, isOpen else { return [] }
+        var changes: Set<UnreadEvent> = []
+        if status.checksFailing && !before.failing { changes.insert(.checksFailed) }
+        if status.conflicting && !before.conflicting { changes.insert(.conflicts) }
+        if mergeReady && !before.ready { changes.insert(.readyToMerge) }
+        return changes
     }
 }
 

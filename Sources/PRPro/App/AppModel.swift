@@ -200,7 +200,7 @@ final class AppModel {
 
     private func markSeen(_ id: String) {
         guard keptUnread != id, let item = tracked[id] else { return }
-        let seen = max(Date(), item.status.othersActivityAt ?? .distantPast)
+        let seen = item.seenThrough
         guard item.unread || item.seenAt.map({ $0 < seen }) ?? true else { return }
         tracked[id]?.unread = false
         tracked[id]?.seenAt = seen
@@ -213,7 +213,7 @@ final class AppModel {
         if unread {
             if id == selection { keptUnread = id }
         } else {
-            item.seenAt = max(Date(), item.status.othersActivityAt ?? .distantPast)
+            item.seenAt = item.seenThrough
             if keptUnread == id { keptUnread = nil }
         }
         tracked[id] = item
@@ -224,11 +224,10 @@ final class AppModel {
     func markAllRead(_ mailbox: Mailbox) {
         let unread = items(in: mailbox).filter(\.unread)
         guard !unread.isEmpty else { return }
-        let now = Date()
         var all = tracked
         for item in unread {
             all[item.id]?.unread = false
-            all[item.id]?.seenAt = max(now, item.status.othersActivityAt ?? .distantPast)
+            all[item.id]?.seenAt = item.seenThrough
         }
         if let kept = keptUnread, all[kept]?.unread == false { keptUnread = nil }
         tracked = all
@@ -372,6 +371,23 @@ final class AppModel {
         var all = tracked
         var news: [(title: String, body: String)] = []
 
+        /// Changes of status found by this check.
+        var changes: [String: Set<UnreadEvent>] = [:]
+
+        func requestedEvents(_ reasons: Set<TrackReason>) -> Set<UnreadEvent> {
+            var events: Set<UnreadEvent> = []
+            if reasons.contains(.requested) { events.insert(.requested) }
+            if reasons.contains(.teamRequested) { events.insert(.teamRequested) }
+            return events
+        }
+
+        func isViewer(_ login: String) -> Bool { login.caseInsensitiveCompare(result.viewer) == .orderedSame }
+
+        /// When I last did something other than merge or close.
+        func ownActivity(_ item: TrackedPR) -> Date? {
+            (item.status.events ?? []).filter { isViewer($0.actor) && $0.unreadEvent != nil }.map(\.at).max()
+        }
+
         func newItem(_ fetched: FetchedPR, reasons: Set<TrackReason>) -> TrackedPR {
             let slug = fetched.pr.key.slug
             var reasons = reasons
@@ -387,17 +403,20 @@ final class AppModel {
                     item.ignoredRequestAt = item.status.lastRequestAt ?? now
                 }
                 item.unread = legacy.unread.contains(item.id) && item.attention != .ignored
-            } else if !firstCheck && item.attention != .ignored {
-                // Pull requests opened before I followed their repository aren't new.
-                let since = settings.policy(for: slug).followingSince ?? .distantFuture
-                let followedEarlier = reasons == [.followed] && (fetched.pr.createdAt ?? .distantPast) < since
-                item.unread = !reasons.isDisjoint(with: [.requested, .teamRequested, .followed]) && !followedEarlier
-                if item.unread && (item.attention == .watching || reasons.contains(.requested) || reasons.contains(.teamRequested)) {
-                    let requested = !reasons.isDisjoint(with: [.requested, .teamRequested])
-                    news.append((requested ? "Review requested" : "New pull request", "\(item.id): \(item.pr.title)"))
+            } else if !firstCheck {
+                let policy = settings.policy(for: slug)
+                let events = policy.unreadRules.events(for: item.attention)
+                // Pull requests opened before I followed their repository aren't new, nor are my own.
+                let opened = reasons.contains(.followed) && !reasons.contains(.authored)
+                    && (fetched.pr.createdAt ?? .distantPast) >= (policy.followingSince ?? .distantFuture)
+                let requested = requestedEvents(reasons)
+                item.unread = !requested.isDisjoint(with: events) || (opened && events.contains(.opened))
+                if item.unread && (item.attention == .watching || !requested.isEmpty) {
+                    news.append((requested.isEmpty ? "New pull request" : "Review requested", "\(item.id): \(item.pr.title)"))
                 }
             }
             item.seenAt = item.unread ? nil : now
+            item.ownActivityAt = ownActivity(item) ?? Date(timeIntervalSince1970: 0)
             return item
         }
 
@@ -407,12 +426,13 @@ final class AppModel {
                 continue
             }
             let gained = found.reasons.subtracting(item.reasons)
-            item.update(found.fetched)
+            changes[id] = item.update(found.fetched)
             item.reasons = found.reasons.union(item.reasons.intersection([.added]))
             if !gained.isEmpty && !firstCheck && item.attention != .ignored {
                 let start = startAttention(gained, slug: item.pr.key.slug)
                 if !item.attentionChosen && start > item.attention { item.attention = start }
-                if !gained.isDisjoint(with: [.requested, .teamRequested]) {
+                let events = settings.policy(for: item.pr.key.slug).unreadRules.events(for: item.attention)
+                if !requestedEvents(gained).isDisjoint(with: events) {
                     item.unread = true
                     news.append(("Review requested", "\(item.id): \(item.pr.title)"))
                 }
@@ -424,7 +444,7 @@ final class AppModel {
         }
         for id in checked {
             guard var item = all[id], let fetched = refreshed[item.nodeID] else { continue }
-            item.update(fetched)
+            changes[id, default: []].formUnion(item.update(fetched))
             // Only pull requests I added stay listed for no other reason.
             if complete { item.reasons.formIntersection([.added]) }
             if complete && item.isOpen && item.reasons.isEmpty && !item.attentionChosen {
@@ -436,6 +456,7 @@ final class AppModel {
 
         for id in all.keys {
             var item = all[id]!
+            let rules = settings.policy(for: item.pr.key.slug).unreadRules
             // A review requested again since I ignored the pull request brings it back.
             if item.attention == .ignored, item.isOpen, !item.reasons.isDisjoint(with: [.requested, .teamRequested]),
                let requestedAt = item.status.lastRequestAt, requestedAt > (item.ignoredRequestAt ?? .distantFuture) {
@@ -444,23 +465,49 @@ final class AppModel {
                     item.attention = start
                     item.attentionChosen = false
                     item.ignoredRequestAt = nil
-                    item.unread = true
-                    news.append(("Review requested again", "\(item.id): \(item.pr.title)"))
+                    if !requestedEvents(item.reasons).isDisjoint(with: rules.events(for: start)) {
+                        item.unread = true
+                        news.append(("Review requested again", "\(item.id): \(item.pr.title)"))
+                    }
                 }
             }
-            // Merging marks a pull request read; only activity after the merge makes it unread again.
-            if item.status.state == .merged, let mergedAt = item.status.closedAt, (item.seenAt ?? .distantPast) < mergedAt {
-                item.unread = false
-                item.seenAt = mergedAt
+            // What I do on GitHub after a check shows I've seen everything before it.
+            let mine = ownActivity(item)
+            if let mine, let known = item.ownActivityAt, mine > known, rules.readOnOwnActivity, keptUnread != id {
+                item.seenAt = max(item.seenAt ?? .distantPast, mine)
+                if mine >= (item.status.lastRequestAt ?? .distantPast) { item.unread = false }
             }
-            if item.attention != .ignored, let at = item.status.othersActivityAt, at > (item.seenAt ?? .distantPast) {
+            if item.status.events != nil { item.ownActivityAt = mine ?? item.ownActivityAt ?? Date(timeIntervalSince1970: 0) }
+
+            let events = rules.events(for: item.attention)
+            /// What makes it unread now, for a notification.
+            var reasons: [(title: String, at: Date)] = changes[id, default: []].intersection(events).map { ($0.title, now) }
+            // Merging or closing, unless it was my doing.
+            if !item.isOpen, let closedAt = item.status.closedAt, (item.seenAt ?? .distantPast) < closedAt {
+                let closing = item.status.events?.last { $0.kind == .merged || $0.kind == .closed }
+                switch item.status.state == .merged ? rules.merged : rules.closed {
+                case .read:
+                    item.unread = false
+                    item.seenAt = closedAt
+                case .unread:
+                    if item.attention != .ignored, closing.map({ !isViewer($0.actor) }) ?? true {
+                        reasons.append((closing?.summary(viewer: viewer) ?? (item.status.state == .merged ? "Merged" : "Closed"), closedAt))
+                    }
+                case .leave: break
+                }
+            }
+            for event in item.status.events ?? [] where event.at > (item.seenAt ?? .distantPast) && !isViewer(event.actor) {
+                guard let kind = event.unreadEvent, events.contains(kind), event.byBot != true || events.contains(.bots) else { continue }
+                reasons.append((event.summary(viewer: viewer), event.at))
+            }
+            if !reasons.isEmpty {
                 if id == selection && keptUnread != id && NSApp.isActive {
-                    item.seenAt = max(now, at)
+                    item.seenAt = item.seenThrough
                     item.unread = false
                 } else if !item.unread {
                     item.unread = true
-                    if item.attention == .watching, let activity = item.status.activity {
-                        news.append((activity.summary(viewer: viewer), "\(item.id): \(item.pr.title)"))
+                    if item.attention == .watching, let latest = reasons.max(by: { $0.at < $1.at }) {
+                        news.append((latest.title, "\(item.id): \(item.pr.title)"))
                     }
                 }
             }
