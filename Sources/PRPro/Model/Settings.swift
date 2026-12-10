@@ -306,6 +306,8 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
     var requestChanges: RequestChangesRule?
     var approve: ApproveRule?
     var footer: String?
+    /// Posts Claude's text as a quote below the user's words, unless the user chooses otherwise for a comment.
+    var quoteClaude: Bool?
 
     var unreadRules: UnreadRules?
 
@@ -316,7 +318,7 @@ struct ReviewPolicy: Codable, Equatable, Sendable {
         model: "opus", effort: "high",
         budget: Limit(on: true, value: 5), timeLimit: Limit(on: true, value: 30),
         instructions: "",
-        afterManual: .keep, afterAuto: .keep, requestChanges: .important, approve: .nits, footer: "",
+        afterManual: .keep, afterAuto: .keep, requestChanges: .important, approve: .nits, footer: "", quoteClaude: true,
         unreadRules: UnreadRules())
 
     static let levels = ["low", "medium", "high", "xhigh", "max"]
@@ -386,7 +388,8 @@ struct EffectivePolicy: Sendable {
 
     func options(automatic: Bool) -> ReviewOptions {
         ReviewOptions(model: self[\.model], effort: self[\.effort], budget: self[\.budget], timeLimit: self[\.timeLimit],
-                      focus: instructions, completion: completion(automatic: automatic), verdict: verdict)
+                      focus: instructions, completion: completion(automatic: automatic), verdict: verdict,
+                      quoteClaude: self[\.quoteClaude])
     }
 }
 
@@ -400,6 +403,7 @@ struct ReviewOptions: Equatable, Sendable {
     var focus: String
     var completion: Completion
     var verdict: VerdictRules
+    var quoteClaude: Bool
 }
 
 enum GitHubAuthMode: String, Codable, CaseIterable, Identifiable, Sendable {

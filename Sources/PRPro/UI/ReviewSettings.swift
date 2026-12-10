@@ -83,6 +83,7 @@ private struct AllReviewsSettings: View {
                 }
             }
             Section("Posting") {
+                Toggle("Quote Claude's text", isOn: defaultsBinding(model, \.quoteClaude))
                 TextField("Footer", text: defaultsBinding(model, \.footer), prompt: Text("None"), axis: .vertical)
                     .lineLimit(1...4)
             }

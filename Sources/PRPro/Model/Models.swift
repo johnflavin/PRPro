@@ -393,6 +393,8 @@ struct Review: Codable, Identifiable, Sendable {
     var timeLimit: Limit?
     var completion: Completion?
     var verdict: VerdictRules?
+    /// Whether Claude's text starts out quoted. Nil for reviews from before it could be chosen, which quote it.
+    var quoteClaude: Bool?
 
     init(pr: PullRequest, options: ReviewOptions, command: String, place: ReviewPlace, automatic: Bool = false) {
         self.pr = pr
@@ -405,6 +407,8 @@ struct Review: Codable, Identifiable, Sendable {
         timeLimit = options.timeLimit
         completion = options.completion
         verdict = options.verdict
+        quoteClaude = options.quoteClaude
+        summaryUnquoted = options.quoteClaude ? nil : true
     }
 
     var runsIn: ReviewPlace { place ?? .background }
@@ -442,7 +446,8 @@ struct Review: Codable, Identifiable, Sendable {
         let incoming = draft.comments.map { source -> DraftComment in
             var comment = DraftComment(path: Self.relative(source.path, workspace: workspace), line: source.line,
                                        startLine: source.startLine.flatMap { $0 < source.line ? $0 : nil },
-                                       severity: Severity(agentValue: source.severity), body: source.body.trimmed)
+                                       severity: Severity(agentValue: source.severity), body: source.body.trimmed,
+                                       unquoted: quoteClaude == false ? true : nil)
             if let i = unused.firstIndex(where: { $0.sameSpot(as: comment) }) {
                 let old = unused.remove(at: i)
                 comment.id = old.id

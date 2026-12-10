@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Claude's draft, for the user to edit and post. Each comment, and the summary, has room for the user's own words,
-/// with Claude's text quoted below them.
+/// with Claude's text below them.
 struct DraftCard: View {
     @Binding var review: Review
     let item: TrackedPR
@@ -53,7 +53,8 @@ struct DraftCard: View {
 
     private var headerDetail: String {
         let when = (review.finishedAt ?? review.createdAt).formatted(.relative(presentation: .named))
-        return ["Claude's comments are quoted below your words", review.command, when].compactMap { $0 }.joined(separator: " · ")
+        let placement = review.quoteClaude == false ? "Claude's comments are below your words" : "Claude's comments are quoted below your words"
+        return [placement, review.command, when].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var counts: String {
