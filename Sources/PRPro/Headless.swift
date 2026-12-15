@@ -65,7 +65,7 @@ enum Headless {
 
                 print("== Summary (\(review.event.label)) ==\n\(review.summary)\n")
                 for comment in review.comments {
-                    print("== [\(comment.severity.label)] \(comment.location)\(comment.inDiff ? "" : "  (not in diff)") ==\n\(comment.body)\n")
+                    print("== [\(comment.severity.label)] \(comment.location)\(comment.inDiff ? "" : "  (not in diff)") ==\n\(comment.claudeText)\n")
                 }
                 let payload = Poster.payload(for: review, event: review.event, footer: policy[\.footer])
                 let json = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])

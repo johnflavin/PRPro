@@ -159,8 +159,12 @@ struct DraftComment: Codable, Identifiable, Hashable, Sendable {
     var line: Int
     var startLine: Int?
     var severity: Severity
+    /// The severity Claude gave, which the user may have changed. Nil for comments saved before it was kept.
+    var claudeSeverity: Severity?
     /// Claude's text.
     var body: String
+    /// Claude's suggested fix, posted below its text.
+    @DefaultEmpty var suggestion = ""
     /// The user's own words, posted above Claude's text.
     @DefaultEmpty var words = ""
     /// Posts Claude's text as it is rather than as a quote.
@@ -174,8 +178,36 @@ struct DraftComment: Codable, Identifiable, Hashable, Sendable {
         return "\(path):\(line)"
     }
 
-    /// The comment as posted.
-    var text: String { Quoting.compose(words: words, claude: body, quoted: unquoted != true) }
+    /// Claude's text with its suggested fix, as posted.
+    var claudeText: String { Self.claudeText(body: body, suggestion: suggestion) }
+
+    /// The comment as posted, labeled with its severity.
+    var text: String { Quoting.compose(words: words, claude: claudeText, quoted: unquoted != true, label: "**\(severity.label):**") }
+
+    static func claudeText(body: String, suggestion: String) -> String {
+        let suggestion = suggestion.trimmed
+        return suggestion.isEmpty ? body : body.trimmed + "\n\nClaude suggests:\n\n" + suggestion
+    }
+
+    /// Takes out the severity label and suggested fix that Claude was once asked to write into its text.
+    static func separate(body: String, suggestion: String) -> (body: String, suggestion: String) {
+        var body = body.trimmed
+        if let label = body.range(of: #"^\*\*(important|pre-existing|nit)(:\*\*|\*\*:?)\s*"#,
+                                  options: [.regularExpression, .caseInsensitive]) {
+            body.removeSubrange(label)
+        }
+        guard suggestion.trimmed.isEmpty,
+              let marker = body.range(of: #"\n\s*(\*\*)?Claude suggests:(\*\*)?[ \t]*\n"#, options: .regularExpression)
+        else { return (body, suggestion.trimmed) }
+        return (String(body[..<marker.lowerBound]).trimmed, String(body[marker.upperBound...]).trimmed)
+    }
+
+    /// Separates the label and suggested fix in a comment saved before Claude gave them apart.
+    mutating func upgrade() {
+        guard claudeSeverity == nil else { return }
+        claudeSeverity = severity
+        (body, suggestion) = Self.separate(body: body, suggestion: suggestion)
+    }
 
     var hasWords: Bool { !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -191,12 +223,21 @@ struct DraftComment: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Puts the user's words above Claude's, which are quoted unless the user chose otherwise.
+/// Puts the user's words above Claude's, which are quoted unless the user chose otherwise, after an optional label.
 enum Quoting {
-    static func compose(words: String, claude: String, quoted: Bool) -> String {
+    static func compose(words: String, claude: String, quoted: Bool, label: String? = nil) -> String {
         let mine = words.trimmingCharacters(in: .whitespacesAndNewlines)
         let theirs = claude.trimmingCharacters(in: .whitespacesAndNewlines)
-        return [mine, quoted ? quote(theirs) : theirs].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        var parts = [mine, quoted ? quote(theirs) : theirs].filter { !$0.isEmpty }
+        if let label {
+            // The label starts the first line, unless that's a quote of Claude's text.
+            if parts.isEmpty || (mine.isEmpty && quoted) {
+                parts.insert(label, at: 0)
+            } else {
+                parts[0] = label + " " + parts[0]
+            }
+        }
+        return parts.joined(separator: "\n\n")
     }
 
     static func quote(_ text: String) -> String {
@@ -323,9 +364,15 @@ struct ClaudeDraft: Codable, Equatable, Sendable {
         var startLine: Int?
         var severity: String
         var body: String
+        var suggestion: String?
 
         enum CodingKeys: String, CodingKey {
-            case path, line, startLine = "start_line", severity, body
+            case path, line, startLine = "start_line", severity, body, suggestion
+        }
+
+        /// The body and suggested fix as PRPro keeps them.
+        var parts: (body: String, suggestion: String) {
+            DraftComment.separate(body: body, suggestion: suggestion ?? "")
         }
     }
 
@@ -435,25 +482,31 @@ struct Review: Codable, Identifiable, Sendable {
         guard let draft = claudeDraft else { return false }
         if summary != draft.summary.trimmed { return true }
         return comments.count != draft.comments.count
-            || zip(comments, draft.comments).contains { $0.body != $1.body.trimmed }
+            || zip(comments, draft.comments).contains { mine, claude in
+                let parts = claude.parts
+                return mine.body != parts.body || mine.suggestion != parts.suggestion
+            }
     }
 
-    /// Makes Claude's draft the current one. The user's words, include choices and quoting carry over to comments
-    /// on the same lines. Returns what changed from Claude's previous draft, if there was one.
+    /// Makes Claude's draft the current one. The user's words, severities, include choices and quoting carry over to
+    /// comments on the same lines. Returns what changed from Claude's previous draft, if there was one.
     @discardableResult
     mutating func take(_ draft: ClaudeDraft, index: DiffIndex) -> String? {
         var unused = comments
         let incoming = draft.comments.map { source -> DraftComment in
+            let severity = Severity(agentValue: source.severity)
+            let parts = source.parts
             var comment = DraftComment(path: Self.relative(source.path, workspace: workspace), line: source.line,
                                        startLine: source.startLine.flatMap { $0 < source.line ? $0 : nil },
-                                       severity: Severity(agentValue: source.severity), body: source.body.trimmed,
-                                       unquoted: quoteClaude == false ? true : nil)
+                                       severity: severity, claudeSeverity: severity, body: parts.body,
+                                       suggestion: parts.suggestion, unquoted: quoteClaude == false ? true : nil)
             if let i = unused.firstIndex(where: { $0.sameSpot(as: comment) }) {
                 let old = unused.remove(at: i)
                 comment.id = old.id
                 comment.words = old.words
                 comment.unquoted = old.unquoted
                 comment.include = old.include
+                if let claude = old.claudeSeverity, old.severity != claude { comment.severity = old.severity }
             }
             index.place(&comment)
             return comment
@@ -474,7 +527,9 @@ struct Review: Codable, Identifiable, Sendable {
         let newSpots = Set(new.comments.map(spot))
         let added = new.comments.filter { oldBySpot[spot($0)] == nil }.count
         let removed = old.comments.filter { !newSpots.contains(spot($0)) }.count
-        let reworded = new.comments.filter { c in oldBySpot[spot(c)].map { $0.body != c.body || $0.severity != c.severity } ?? false }.count
+        let reworded = new.comments.filter { c in
+            oldBySpot[spot(c)].map { $0.body != c.body || $0.suggestion != c.suggestion || $0.severity != c.severity } ?? false
+        }.count
         var parts: [String] = []
         if old.summary.trimmed != new.summary.trimmed { parts.append("rewrote the summary") }
         for (count, verb) in [(added, "added"), (removed, "removed"), (reworded, "reworded")] where count > 0 {

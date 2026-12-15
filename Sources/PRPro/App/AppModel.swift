@@ -115,7 +115,11 @@ final class AppModel {
 
     init() {
         settings = AppSettings.load()
-        reviews = Store.load("reviews.json", default: [Review]())
+        reviews = Store.load("reviews.json", default: [Review]()).map { review in
+            var review = review
+            for i in review.comments.indices { review.comments[i].upgrade() }
+            return review
+        }
         hasChecked = FileManager.default.fileExists(atPath: Store.url("tracked.json").path)
         let file = Store.load("tracked.json", default: TrackedFile())
         tracked = Dictionary(file.prs.map { ($0.id, $0) }) { first, _ in first }

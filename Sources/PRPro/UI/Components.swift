@@ -39,22 +39,30 @@ extension Banner where Accessory == EmptyView {
 struct Pill: View {
     let text: String
     var tint: Color = .secondary
+    /// Shows a down arrow, for a pill that opens a menu.
+    var menu = false
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(tint.opacity(0.15)))
-            .foregroundStyle(tint)
+        HStack(spacing: 3) {
+            Text(text)
+            if menu {
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
+            }
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(tint.opacity(0.15)))
+        .foregroundStyle(tint)
     }
 }
 
 struct SeverityBadge: View {
     let severity: Severity
+    var menu = false
 
     var body: some View {
-        Pill(text: severity.label, tint: color)
+        Pill(text: severity.label, tint: color, menu: menu)
     }
 
     private var color: Color {
@@ -63,6 +71,28 @@ struct SeverityBadge: View {
         case .preExisting: .blue
         case .nit: .gray
         }
+    }
+}
+
+/// A severity badge that opens a menu to change the severity.
+struct SeverityMenu: View {
+    @Binding var severity: Severity
+
+    var body: some View {
+        Menu {
+            // Toggles rather than an inline picker, which puts separators above and below the items.
+            ForEach(Severity.allCases, id: \.self) { choice in
+                Toggle(choice.label, isOn: Binding(get: { severity == choice }, set: { if $0 { severity = choice } }))
+            }
+        } label: {
+            SeverityBadge(severity: severity, menu: true)
+        }
+        // A plain button style keeps the badge's look; other menu styles draw only its text.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Change the severity")
     }
 }
 

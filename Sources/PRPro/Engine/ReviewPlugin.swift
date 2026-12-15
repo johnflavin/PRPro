@@ -23,6 +23,8 @@ enum ReviewPlugin {
         To read the pull request's description, reviews, comments and review threads, use the get_discussion tool.
 
         Give PRPro the draft by calling submit_review once, with the whole draft: a summary, the review event, and a comment for each finding at its file and line, with its severity. The user edits and posts the draft from PRPro, so don't post to GitHub yourself. If you're asked to change the draft later, call submit_review again with the whole revised draft.
+
+        PRPro labels each comment with its severity, so don't write the severity into the comment's body. If you have a fix to suggest, put it in the comment's suggestion, not its body. You won't always have one, and that's fine.
         """
 
     /// The instructions a review gets until the user changes them.

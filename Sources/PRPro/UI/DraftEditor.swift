@@ -169,10 +169,14 @@ struct DraftCard: View {
 struct QuotedText: View {
     @Binding var words: String
     @Binding var claude: String
+    /// Claude's suggested fix, for a comment.
+    var suggestion: Binding<String>?
     @Binding var unquoted: Bool?
     var wordsLabel: String
     var claudeLabel: String
     @State private var editing = false
+    /// Whether there was a suggested fix to edit when editing started.
+    @State private var editingSuggestion = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -180,13 +184,22 @@ struct QuotedText: View {
                 .accessibilityLabel(wordsLabel)
             HStack(alignment: .top, spacing: 8) {
                 if editing {
-                    GrowingTextEditor(text: $claude, minHeight: 40)
-                        .accessibilityLabel(claudeLabel)
+                    VStack(alignment: .leading, spacing: 6) {
+                        GrowingTextEditor(text: $claude, minHeight: 40)
+                            .accessibilityLabel(claudeLabel)
+                        if let suggestion, editingSuggestion {
+                            Text("Claude suggests:").foregroundStyle(.secondary)
+                            GrowingTextEditor(text: suggestion, minHeight: 0)
+                                .accessibilityLabel("Claude's suggested fix")
+                        }
+                    }
                 } else {
-                    MarkdownText(claude.isEmpty ? "_Nothing from Claude_" : claude)
+                    let text = DraftComment.claudeText(body: claude, suggestion: suggestion?.wrappedValue ?? "").trimmed
+                    MarkdownText(text.isEmpty ? "_Nothing from Claude_" : text)
                         .foregroundStyle(unquoted == true ? .primary : .secondary)
                 }
                 Button {
+                    editingSuggestion = !(suggestion?.wrappedValue.trimmed.isEmpty ?? true)
                     editing.toggle()
                 } label: {
                     Image(systemName: editing ? "checkmark" : "pencil")
@@ -218,8 +231,7 @@ struct CommentEditor: View {
                 .help(comment.include ? "Leave this comment out" : "Include this comment")
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    SeverityBadge(severity: comment.severity)
-                        .fixedSize()
+                    SeverityMenu(severity: $comment.severity)
                     Link(destination: comment.blobURL(pr)) {
                         Text(comment.location)
                             .font(.callout.monospaced())
@@ -248,8 +260,9 @@ struct CommentEditor: View {
                 if !context.isEmpty {
                     DiffContext(lines: context, highlighted: (comment.startLine ?? comment.line)...comment.line)
                 }
-                QuotedText(words: $comment.words, claude: $comment.body, unquoted: $comment.unquoted,
-                           wordsLabel: "Your words for this comment", claudeLabel: "Claude's comment")
+                QuotedText(words: $comment.words, claude: $comment.body, suggestion: $comment.suggestion,
+                           unquoted: $comment.unquoted, wordsLabel: "Your words for this comment",
+                           claudeLabel: "Claude's comment")
             }
         }
         .padding(14)
@@ -344,13 +357,15 @@ private struct CompareSheet: View {
     }
 
     private var rows: [Row] {
-        var rows = review.comments.map { Row(spot: $0.location, mine: $0.body, claude: nil) }
+        var rows = review.comments.map { Row(spot: $0.location, mine: $0.claudeText, claude: nil) }
         for comment in review.incomingDraft?.comments ?? [] {
             let spot = comment.startLine.map { "\(comment.path):\($0)-\(comment.line)" } ?? "\(comment.path):\(comment.line)"
+            let parts = comment.parts
+            let text = DraftComment.claudeText(body: parts.body, suggestion: parts.suggestion)
             if let i = rows.firstIndex(where: { $0.spot == spot && $0.claude == nil }) {
-                rows[i].claude = comment.body
+                rows[i].claude = text
             } else {
-                rows.append(Row(spot: spot, mine: nil, claude: comment.body))
+                rows.append(Row(spot: spot, mine: nil, claude: text))
             }
         }
         return rows
