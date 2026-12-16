@@ -198,6 +198,15 @@ struct PRListView: View {
                 }
                 .tint(.blue)
             }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                let watching = item.attention == .watching
+                Button {
+                    model.toggleWatching(item.id)
+                } label: {
+                    Label(watching ? "Stop Watching" : "Watch", systemImage: watching ? "star.slash" : "star")
+                }
+                .tint(.orange)
+            }
             .contextMenu { PRMenuItems(item: item) }
     }
 
